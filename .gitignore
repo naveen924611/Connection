@@ -1,0 +1,12 @@
+# Local outputs and diagnostics
+*.log
+*.exe
+!release/Connection.exe
+*.zip
+transfer-status.txt
+Transfer.ps1
+Direct.ps1
+.vs/
+bin/
+obj/
+*.user

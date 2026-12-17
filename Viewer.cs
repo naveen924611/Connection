@@ -1,0 +1,145 @@
+using System;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.Windows.Forms;
+using System.Net;
+using System.Net.Sockets;
+using System.IO;
+using System.Linq;
+using System.Diagnostics;
+using System.Threading;
+class Viewer:Form {
+ readonly object sync=new object();
+ readonly Performance pace=new Performance();
+ Bitmap canvas;
+ Point pointer;
+ readonly Link link;
+ readonly TcpClient client;
+ bool fullscreen, inset, pointerHidden;
+ volatile bool minimized,ending;
+ int redraw,queued;
+ bool dirty=true,allowGpu;
+ Presenter gpu;
+ readonly string help="   |   F6 Renderer    F11 Full screen    F8 TV margins    F5 Refresh    Esc Disconnect    Ctrl+Q Quit";
+ void Renderer(bool enabled){
+  allowGpu=enabled;
+  if(gpu!=null){gpu.Dispose();gpu=null;}
+  if(enabled&&IsHandleCreated)gpu=Presenter.Open(Handle);
+  DoubleBuffered=gpu==null;
+  Text="Connection 1.5  /  "+(gpu==null?"CPU":"GPU")+help;
+  Invalidate();
+ }
+ protected override void OnHandleDestroyed(EventArgs e){
+  if(gpu!=null){gpu.Dispose();gpu=null;}
+  base.OnHandleDestroyed(e);
+ }
+ protected override void OnHandleCreated(EventArgs e){
+  base.OnHandleCreated(e);
+  if(Visible&&allowGpu)Renderer(true);
+ }
+ protected override void OnPaintBackground(PaintEventArgs e){if(gpu==null)base.OnPaintBackground(e);}
+ Rectangle restored;
+ FormWindowState prior;
+ public bool Quit {get;private set;}
+ public string Result="Viewer disconnected.";
+ public Viewer(Link l,TcpClient c,bool accelerate=false){
+  allowGpu=accelerate;
+  link=l;client=c;
+  Text="Connection   |   F11 Full screen    F8 TV margins    F5 Refresh    Esc Disconnect    Ctrl+Q Quit";
+  BackColor=Color.Black;DoubleBuffered=true;ResizeRedraw=true;
+  StartPosition=FormStartPosition.CenterScreen;
+  ClientSize=new Size(960,540);MinimumSize=new Size(420,260);
+  FormBorderStyle=FormBorderStyle.Sizable;WindowState=FormWindowState.Maximized;
+  Shown+=delegate{Renderer(allowGpu);if(link!=null)new Thread(Loop){IsBackground=true}.Start();};
+  Resize+=delegate{
+   bool was=minimized;minimized=WindowState==FormWindowState.Minimized;
+   if(was&&!minimized)Interlocked.Exchange(ref redraw,1);
+  };
+  Deactivate+=delegate{HidePointer(false);};
+  Activated+=delegate{HidePointer(fullscreen);};
+  FormClosing+=delegate{ending=true;HidePointer(false);if(client!=null)client.Close();};
+  FormClosed+=delegate{lock(sync){if(canvas!=null){canvas.Dispose();canvas=null;}}};
+ }
+ void HidePointer(bool hide){
+  if(pointerHidden==hide)return;
+  if(hide)Cursor.Hide();else Cursor.Show();
+  pointerHidden=hide;
+ }
+ void ToggleFull(){
+  if(!fullscreen){
+   prior=WindowState;restored=prior==FormWindowState.Normal?Bounds:RestoreBounds;
+   var target=Screen.FromControl(this).Bounds;
+   WindowState=FormWindowState.Normal;FormBorderStyle=FormBorderStyle.None;Bounds=target;
+  }else{
+   FormBorderStyle=FormBorderStyle.Sizable;Bounds=restored;WindowState=prior;
+  }
+  fullscreen=!fullscreen;HidePointer(fullscreen);Invalidate();
+ }
+ protected override bool ProcessCmdKey(ref Message msg,Keys key){
+  return HandleShortcut(key)||base.ProcessCmdKey(ref msg,key);
+ }
+ internal bool HandleShortcut(Keys key){
+  switch(key){
+   case Keys.Escape:if(fullscreen)ToggleFull();else Close();return true;
+   case Keys.Control|Keys.Q:Quit=true;Close();return true;
+   case Keys.F11:ToggleFull();return true;
+   case Keys.F6:Renderer(gpu==null);return true;
+   case Keys.F8:inset=!inset;Invalidate();return true;
+   case Keys.F5:Interlocked.Exchange(ref redraw,1);Invalidate();return true;
+   default:return false;
+  }
+ }
+ protected override void OnMouseDoubleClick(MouseEventArgs e){
+  if(e.Button==MouseButtons.Left)ToggleFull();
+  base.OnMouseDoubleClick(e);
+ }
+ void Loop(){
+  try{
+   while(!ending){
+    byte[] data=link.Receive();
+    lock(sync){
+     if(ending)return;
+     Point old=pointer;pointer=Frames.Apply(ref canvas,data);
+     bool changed=BitConverter.ToInt32(data,16)!=0;
+     dirty|=changed;
+     if((changed||old!=pointer)&&!minimized&&Interlocked.Exchange(ref queued,1)==0)
+      BeginInvoke((Action)delegate{Interlocked.Exchange(ref queued,0);if(!ending)Invalidate();});
+    }
+
+    byte ack=minimized?(byte)3:Interlocked.Exchange(ref redraw,0)==1?(byte)2:(byte)1;
+    link.Send(new[]{ack,(byte)pace.Local});
+   }
+  }catch(Exception e){
+   if(ending)return;
+   Result=e is EndOfStreamException?"Host stopped sharing.":"Display interrupted. "+e.GetBaseException().Message;
+   try{BeginInvoke((Action)Close);}catch(InvalidOperationException){}
+  }
+ }
+ internal static Rectangle Fit(Size screen,Size frame,bool safe){
+  double k=Math.Min((double)screen.Width/frame.Width,(double)screen.Height/frame.Height)*(safe?0.94:1);
+  int w=(int)Math.Round(frame.Width*k),h=(int)Math.Round(frame.Height*k);
+  return new Rectangle((screen.Width-w)/2,(screen.Height-h)/2,w,h);
+ }
+ protected override void OnPaint(PaintEventArgs e){
+  if(gpu==null)e.Graphics.Clear(Color.Black);
+  lock(sync){
+   if(canvas==null){
+    TextRenderer.DrawText(e.Graphics,"Waiting for the extended desktop...",Font,ClientRectangle,Color.White,TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter);
+    return;
+   }
+   var dst=Fit(ClientSize,canvas.Size,inset);
+   if(dst.Width<=0||dst.Height<=0)return;
+   if(gpu!=null){
+    if(gpu.Draw(canvas,dst,ClientSize,pointer,dirty)){dirty=false;return;}
+    Renderer(false);e.Graphics.Clear(Color.Black);
+   }
+   e.Graphics.InterpolationMode=System.Drawing.Drawing2D.InterpolationMode.Bilinear;
+   e.Graphics.PixelOffsetMode=System.Drawing.Drawing2D.PixelOffsetMode.Half;
+   e.Graphics.DrawImage(canvas,dst,0,0,canvas.Width,canvas.Height,GraphicsUnit.Pixel);
+   if(pointer.X>=0)Cursors.Arrow.Draw(e.Graphics,new Rectangle(dst.X+pointer.X*dst.Width/canvas.Width,dst.Y+pointer.Y*dst.Height/canvas.Height,32,32));
+  }
+ }
+}
+
+
+
