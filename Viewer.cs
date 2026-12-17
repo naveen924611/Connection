@@ -18,7 +18,8 @@ class Viewer:Form {
  bool fullscreen, inset, pointerHidden;
  volatile bool minimized,ending;
  int redraw,queued;
- bool dirty=true,allowGpu;
+ bool allowGpu;
+ Rectangle damage;
  Presenter gpu;
  readonly string help="   |   F6 Renderer    F11 Full screen    F8 TV margins    F5 Refresh    Esc Disconnect    Ctrl+Q Quit";
  void Renderer(bool enabled){
@@ -26,7 +27,7 @@ class Viewer:Form {
   if(gpu!=null){gpu.Dispose();gpu=null;}
   if(enabled&&IsHandleCreated)gpu=Presenter.Open(Handle);
   DoubleBuffered=gpu==null;
-  Text="Connection 1.5  /  "+(gpu==null?"CPU":"GPU")+help;
+  Text="Connection 1.6  /  "+(gpu==null?"CPU":"GPU")+help;
   Invalidate();
  }
  protected override void OnHandleDestroyed(EventArgs e){
@@ -99,9 +100,10 @@ class Viewer:Form {
     byte[] data=link.Receive();
     lock(sync){
      if(ending)return;
-     Point old=pointer;pointer=Frames.Apply(ref canvas,data);
-     bool changed=BitConverter.ToInt32(data,16)!=0;
-     dirty|=changed;
+     Rectangle changedArea;
+     Point old=pointer;pointer=Frames.Apply(ref canvas,data,out changedArea);
+     bool changed=!changedArea.IsEmpty;
+     if(changed)Frames.AddDamage(ref damage,changedArea);
      if((changed||old!=pointer)&&!minimized&&Interlocked.Exchange(ref queued,1)==0)
       BeginInvoke((Action)delegate{Interlocked.Exchange(ref queued,0);if(!ending)Invalidate();});
     }
@@ -121,25 +123,31 @@ class Viewer:Form {
   return new Rectangle((screen.Width-w)/2,(screen.Height-h)/2,w,h);
  }
  protected override void OnPaint(PaintEventArgs e){
-  if(gpu==null)e.Graphics.Clear(Color.Black);
+  Size size;
+  Rectangle dst;
+  Point cursor;
   lock(sync){
    if(canvas==null){
+    e.Graphics.Clear(Color.Black);
     TextRenderer.DrawText(e.Graphics,"Waiting for the extended desktop...",Font,ClientRectangle,Color.White,TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter);
     return;
    }
-   var dst=Fit(ClientSize,canvas.Size,inset);
+   size=canvas.Size;cursor=pointer;
+   dst=Fit(ClientSize,size,inset);
    if(dst.Width<=0||dst.Height<=0)return;
-   if(gpu!=null){
-    if(gpu.Draw(canvas,dst,ClientSize,pointer,dirty)){dirty=false;return;}
-    Renderer(false);e.Graphics.Clear(Color.Black);
+   if(gpu!=null&&!gpu.Upload(canvas,damage))Renderer(false);
+   damage=Rectangle.Empty;
+   if(gpu==null){
+    if(dst!=ClientRectangle)e.Graphics.Clear(Color.Black);
+    if(!Blit.Paint(e.Graphics,canvas,dst)){
+     e.Graphics.InterpolationMode=System.Drawing.Drawing2D.InterpolationMode.Bilinear;
+     e.Graphics.PixelOffsetMode=System.Drawing.Drawing2D.PixelOffsetMode.Half;
+     e.Graphics.DrawImage(canvas,dst,0,0,size.Width,size.Height,GraphicsUnit.Pixel);
+    }
+    if(cursor.X>=0)Cursors.Arrow.Draw(e.Graphics,new Rectangle(dst.X+cursor.X*dst.Width/size.Width,dst.Y+cursor.Y*dst.Height/size.Height,32,32));
+    return;
    }
-   e.Graphics.InterpolationMode=System.Drawing.Drawing2D.InterpolationMode.Bilinear;
-   e.Graphics.PixelOffsetMode=System.Drawing.Drawing2D.PixelOffsetMode.Half;
-   e.Graphics.DrawImage(canvas,dst,0,0,canvas.Width,canvas.Height,GraphicsUnit.Pixel);
-   if(pointer.X>=0)Cursors.Arrow.Draw(e.Graphics,new Rectangle(dst.X+pointer.X*dst.Width/canvas.Width,dst.Y+pointer.Y*dst.Height/canvas.Height,32,32));
   }
+  if(!gpu.Present(size,dst,ClientSize,cursor))Renderer(false);
  }
 }
-
-
-

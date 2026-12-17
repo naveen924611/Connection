@@ -11,7 +11,7 @@ using System.Threading;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using Microsoft.Win32.SafeHandles;
-[assembly:System.Reflection.AssemblyVersion("1.5.0.0")]
+[assembly:System.Reflection.AssemblyVersion("1.6.0.0")]
 [assembly:System.Reflection.AssemblyProduct("Connection")]
 
 class MonitorLease:IDisposable {
@@ -74,9 +74,15 @@ class Link {
  byte[] Read(int n){var b=r.ReadBytes(n);if(b.Length!=n)throw new EndOfStreamException();return b;}
  public void Send(byte[] data){
   using(var aes=Aes.Create())using(var hash=new HMACSHA256(mac)){
-   aes.Key=enc;var c=aes.CreateEncryptor().TransformFinalBlock(data,0,data.Length);
-   byte[] msg=new byte[25+c.Length];msg[0]=role;BitConverter.GetBytes(sent++).CopyTo(msg,1);aes.IV.CopyTo(msg,9);c.CopyTo(msg,25);
-   w.Write(msg.Length);w.Write(msg);w.Write(hash.ComputeHash(msg));
+   aes.Key=enc;
+   byte[] c;
+   using(var cipher=aes.CreateEncryptor())c=cipher.TransformFinalBlock(data,0,data.Length);
+   int length=25+c.Length;
+   var msg=new byte[4+length+32];
+   BitConverter.GetBytes(length).CopyTo(msg,0);msg[4]=role;BitConverter.GetBytes(sent++).CopyTo(msg,5);
+   aes.IV.CopyTo(msg,13);c.CopyTo(msg,29);
+   hash.ComputeHash(msg,4,length).CopyTo(msg,4+length);
+   w.Write(msg);
   }
  }
  public byte[] Receive(){
@@ -86,7 +92,7 @@ class Link {
    byte[] expected=hash.ComputeHash(m);int bad=0;for(int i=0;i<32;i++)bad|=tag[i]^expected[i];
    if(bad!=0||m[0]!=3-role||BitConverter.ToInt64(m,1)!=received++)throw new IOException("Pairing or verification failed");
    aes.Key=enc;aes.IV=m.Skip(9).Take(16).ToArray();
-   return aes.CreateDecryptor().TransformFinalBlock(m,25,n-25);
+   using(var cipher=aes.CreateDecryptor())return cipher.TransformFinalBlock(m,25,n-25);
   }
  }
 }
@@ -139,8 +145,9 @@ class Frames {
    w.Write(boxes.Length);
    foreach(var rect in boxes){
     w.Write(rect.X);w.Write(rect.Y);
+    if(PatchCodec.Write(w,b,rect))continue;
     using(var patch=b.Clone(rect,PixelFormat.Format24bppRgb))using(var buf=new MemoryStream()){
-     patch.Save(buf,rect.Width*rect.Height<65536?ImageFormat.Png:ImageFormat.Jpeg);
+     patch.Save(buf,rect.Width*rect.Height<4096?ImageFormat.Png:ImageFormat.Jpeg);
      w.Write((int)buf.Length);w.Write(buf.GetBuffer(),0,(int)buf.Length);
     }
    }
@@ -148,17 +155,27 @@ class Frames {
   }
  }
  public static Point Apply(ref Bitmap canvas,byte[] bytes){
+  Rectangle ignored;return Apply(ref canvas,bytes,out ignored);
+ }
+ public static void AddDamage(ref Rectangle damage,Rectangle box){
+  damage=damage.IsEmpty?box:Rectangle.Union(damage,box);
+ }
+ public static Point Apply(ref Bitmap canvas,byte[] bytes,out Rectangle damage){
+  damage=Rectangle.Empty;
   using(var r=new BinaryReader(new MemoryStream(bytes))){
    int w=r.ReadInt32(),h=r.ReadInt32();var p=new Point(r.ReadInt32(),r.ReadInt32());int n=r.ReadInt32();
    if(w<1||h<1||w>1920||h>1080||n< -512||n>40)throw new IOException("Invalid frame");
    if(canvas==null)canvas=new Bitmap(w,h,PixelFormat.Format32bppRgb);
-   if(canvas.Width!=w||canvas.Height!=h)throw new IOException("Frame dimensions changed");if(n<0){Motion.Apply(canvas,r,-n);n=r.ReadInt32();if(n<0||n>40)throw new IOException("Invalid patch count");}
+   if(canvas.Width!=w||canvas.Height!=h)throw new IOException("Frame dimensions changed");if(n<0){Motion.Apply(canvas,r,-n,ref damage);n=r.ReadInt32();if(n<0||n>40)throw new IOException("Invalid patch count");}
    if(n==0)return p;
-   using(var g=Graphics.FromImage(canvas))for(int i=0;i<n;i++){
+   for(int i=0;i<n;i++){
     int x=r.ReadInt32(),y=r.ReadInt32(),len=r.ReadInt32();
+    if(len<0){AddDamage(ref damage,PatchCodec.Read(r,bytes,canvas,x,y,-len));continue;}
     if(len<1||len>r.BaseStream.Length-r.BaseStream.Position)throw new IOException();
-    using(var s=new MemoryStream(r.ReadBytes(len)))using(var patch=new Bitmap(s)){
+    int pos=(int)r.BaseStream.Position;r.BaseStream.Position+=len;
+    using(var s=new MemoryStream(bytes,pos,len,false))using(var patch=new Bitmap(s))using(var g=Graphics.FromImage(canvas)){
      if(x<0||y<0||patch.Width>w-x||patch.Height>h-y)throw new IOException();
+     AddDamage(ref damage,new Rectangle(x,y,patch.Width,patch.Height));
      // Copy by pixel count. DrawImageUnscaled changes patch size across DPI settings.
      g.CompositingMode=System.Drawing.Drawing2D.CompositingMode.SourceCopy;
      g.InterpolationMode=System.Drawing.Drawing2D.InterpolationMode.NearestNeighbor;
@@ -223,7 +240,7 @@ class App {
     }
     if(animate!=null)animate(i);
     var step=Stopwatch.StartNew();
-    int fresh=dxgi?hardware.Read(current,last==null):-1;
+    int fresh=dxgi?hardware.Read(current,last,idle.ElapsedMilliseconds>180?25u:10u):-1;
     if(fresh<0){
      if(dxgi){hardware.Dispose();dxgi=false;force=true;Console.WriteLine("Using CPU fallback");}
      (current==a?ca:cb).Grab(rect);
@@ -232,27 +249,34 @@ class App {
     capture+=step.Elapsed.TotalMilliseconds;step.Restart();
     Point mouse=Cursor.Position;
     var p=rect.Contains(mouse)?new Point((int)((mouse.X-rect.X)*scale),(int)((mouse.Y-rect.Y)*scale)):new Point(-1,-1);
-    bool full=last==null||force||(partial&&refresh.ElapsedMilliseconds>=5000);
-    byte[] packet=!full&&fresh==0?Frames.Pack(captured,new Rectangle[0],p):Motion.Encode(full?null:last,captured,previous,p);
+    // Avoid sending a large periodic keyframe in the middle of a drag.
+    bool full=last==null||force||(partial&&refresh.ElapsedMilliseconds>=5000&&
+     (idle.ElapsedMilliseconds>=200||refresh.ElapsedMilliseconds>=30000));
+    byte[] packet=!full&&fresh==0?Frames.Pack(captured,new Rectangle[0],p):Motion.Encode(full?null:last,captured,previous,p,dxgi?hardware.Damage:Rectangle.Empty,dxgi?hardware.Delta:Point.Empty);
     encode+=step.Elapsed.TotalMilliseconds;step.Restart();
     // Prepare the next change while the receiver processes the prior one.
     // Never transmit a second delta until the first has been acknowledged.
     if(pending){
      int ack=Ack(link,pace);pending=false;
-     if(ack==3){paused=true;Thread.Sleep(200);continue;}
+     if(ack==3){
+      // DXGI damage is relative to this acquisition even when the peer
+      // pauses. Preserve that baseline for the full refresh on restore.
+      if(fresh!=0){last=current;current=current==a?b:a;}
+      paused=true;Thread.Sleep(200);continue;
+     }
      if(ack==2&&!full){packet=Motion.Encode(null,captured,previous,p);full=true;}
     }
     ackTime+=step.Elapsed.TotalMilliseconds;
     force=false;
     bool pixels=BitConverter.ToInt32(packet,16)!=0;
-    if(pixels||p!=previous||idle.ElapsedMilliseconds>=1000){
+    if(pixels||p!=previous||idle.ElapsedMilliseconds>=750){
      if(!MonitorLease.Screens().Contains(rect)||Device(rect)!=dev)throw new IOException("Display changed");
      if(pixels||previous!=p)updates++;
      wire+=packet.Length;link.Send(packet);pending=true;previous=p;idle.Restart();
      if(full){partial=false;refresh.Restart();}
      else if(pixels)partial=true;
      delay=pace.Interval(t.Elapsed.TotalMilliseconds);
-    }else if(idle.ElapsedMilliseconds>220)delay=Math.Min(95,delay+8);
+    }else if(!dxgi&&idle.ElapsedMilliseconds>220)delay=Math.Min(80,delay+8);
     if(fresh!=0){last=current;current=current==a?b:a;}
     loop+=t.Elapsed.TotalMilliseconds;
     if(stats!=null&&interval.ElapsedMilliseconds>=1200){
@@ -260,7 +284,10 @@ class App {
      stats(String.Format("{0}p   /   {1} capture   /   {2:F0} updates/s   /   {3:F1} Mbps",height,dxgi?"GPU":"CPU",updates/seconds,(wire-baseline)*8e-6/seconds));
      interval.Restart();baseline=wire;updates=0;
     }
-    pacer.Wait(delay-t.Elapsed.TotalMilliseconds);
+    // DXGI waits for a real frame. A short lead avoids skipping a refresh
+    // when a timer wakes a little late. Keep load and remote limits intact.
+    int lead=dxgi&&delay<=17?6:0;
+    pacer.Wait(delay-lead-t.Elapsed.TotalMilliseconds);
    }
    if(pending&&!stop)Ack(link,pace);
    if(limit>0)Console.WriteLine("Capture {0:F2} encode {1:F2} ACK {2:F2} total work {3:F2} ms/frame. Payload {4} bytes. Target {5}ms",capture/limit,encode/limit,ackTime/limit,loop/limit,wire,pace.Local);
@@ -321,13 +348,3 @@ class App {
   }catch(Exception e){Console.Error.WriteLine(e);return 1;}
  }
 }
-
-
-
-
-
-
-
-
-
-

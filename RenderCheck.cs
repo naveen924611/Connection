@@ -59,6 +59,46 @@ class RenderCheck {
    }finally{target.Dispose();}
   }
  }
+ static void CheckDirections(){
+  var fmt=PixelFormat.Format32bppRgb;
+  using(var a=new Bitmap(509,303,fmt))using(var b=new Bitmap(509,303,fmt)){
+   Bitmap last=null,next=a,target=null;
+   var prev=new Point(-1,-1);var trail=Rectangle.Empty;
+   try{
+    int reused=0,lossless=0;
+    for(int i=0;i<96;i++){
+     int x=80+((i*7)%120),y=48+(i*3%49);
+     if(i%24>=12)x=280-x;
+     var pos=new Point(x,y);var rect=new Rectangle(pos,new Size(240,165));
+     using(var g=Graphics.FromImage(next)){
+      g.Clear(Color.Navy);
+      g.FillRectangle(Brushes.Orange,rect);
+      for(int k=0;k<7;k++)g.FillRectangle(Brushes.White,x+10+k,y+8+k*21,145,4);
+     }
+     Rectangle area=trail.IsEmpty?rect:Rectangle.Union(trail,rect);
+     var msg=global::Motion.Encode(last,next,prev,pos,area,new Point(pos.X-prev.X,pos.Y-prev.Y));
+     if(BitConverter.ToInt32(msg,16)<0)reused++;
+     Rectangle changed;
+     Frames.Apply(ref target,msg,out changed);
+     Assert(!changed.IsEmpty,"Missing damage");
+     // Compare a fresh pixel grid after every move, including vacated regions.
+     for(int yy=4;yy<next.Height;yy+=9)for(int xx=5;xx<next.Width;xx+=11){
+      int err=Math.Abs(target.GetPixel(xx,yy).G-next.GetPixel(xx,yy).G);
+      Assert(err<65,"Incorrect motion copy at "+i);
+     }
+     prev=pos;trail=rect;last=next;next=next==a?b:a;
+    }
+    var edge=new Rectangle(477,271,32,32);
+    var packet=Frames.Pack(last,new[]{edge},Point.Empty);
+    if(BitConverter.ToInt32(packet,28)<0)lossless++;
+    Assert(lossless==1&&reused>50,"Expected lossless patches and motion");
+    Array.Resize(ref packet,packet.Length-1);
+    try{Frames.Apply(ref target,packet);throw new Exception("Accepted truncated patch");}
+    catch(System.IO.IOException){}
+    Console.WriteLine("96 mixed direction frames, edge and truncation checks passed.");
+   }finally{if(target!=null)target.Dispose();}
+  }
+ }
  static void Live(bool gpu=false){
   var listener=new TcpListener(IPAddress.Loopback,0);listener.Start();
   var key=Link.Random(16);
@@ -119,7 +159,11 @@ class RenderCheck {
      Assert(g.Draw(img,win.ClientRectangle,win.ClientSize,new Point(-1,-1),true,sample),"GPU failed");
      Assert(Distance(Color.FromArgb(sample[0],sample[1],sample[2]),color)<8,"Wrong GPU pixel");
     }
-    Console.WriteLine("1080p GPU upload and RGB readback passed.");
+    using(var draw=Graphics.FromImage(img))draw.FillRectangle(Brushes.Red,918,496,96,96);
+    byte[] pixel=new byte[4];
+    Assert(g.Upload(img,new Rectangle(918,496,96,96))&&g.Present(img.Size,win.ClientRectangle,win.ClientSize,new Point(-1,-1),pixel),"Partial upload failed");
+    Assert(pixel[0]>240&&pixel[1]<10&&pixel[2]<10,"Partial texture location incorrect");
+    Console.WriteLine("1080p full and partial GPU RGB readback passed.");
    }
    win.Close();
   }
@@ -140,14 +184,8 @@ class RenderCheck {
   }
   Console.WriteLine("Window controls and 720p, 1080p, 4K, 1366x768, 4:3 fit passed.");
  }
- [STAThread] public static int Main(string[] args){if(args.Length>0){Workload.Check();return 0;}
+ [STAThread] public static int Main(string[] args){if(args.Length>0){if(args[0]=="paint")PaintBench.Run();else Workload.Check();return 0;}
   int bad=0;foreach(int i in new[]{96,120,144,192,240})bad+=Dpi(i);
-  try{Motion(1280,720);Motion(1920,1080);Controls();Live();Gpu();Live(true);}catch(Exception e){Console.WriteLine(e);return 1;}return bad==0?0:1;
+  try{Motion(1280,720);Motion(1920,1080);CheckDirections();Controls();Live();Gpu();Live(true);}catch(Exception e){Console.WriteLine(e);return 1;}return bad==0?0:1;
  }
 }
-
-
-
-
-
-

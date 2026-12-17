@@ -34,6 +34,7 @@ sealed class Presenter:IDisposable {
  [DllImport(GL)] static extern void glTexParameteri(int t,int name,int value);
  [DllImport(GL)] static extern void glTexImage2D(int t,int level,int internalFormat,int w,int h,int border,int format,int type,IntPtr pixels);
  [DllImport(GL)] static extern void glTexSubImage2D(int t,int level,int x,int y,int w,int h,int format,int type,IntPtr pixels);
+ [DllImport(GL)] static extern void glPixelStorei(int name,int value);
  [DllImport(GL)] static extern void glBegin(int mode);
  [DllImport(GL)] static extern void glEnd();
  [DllImport(GL)] static extern void glColor3f(float r,float g,float b);
@@ -67,18 +68,36 @@ sealed class Presenter:IDisposable {
   glColor3f(shade,shade,shade);glBegin(4);
   glVertex2f(x,y);glVertex2f(x,y-h);glVertex2f(x+w,y-h*.7f);glEnd();
  }
- public bool Draw(Bitmap image,Rectangle box,Size windowSize,Point pointer,bool upload,byte[] sample=null){
+ // Only the texture upload reads the decoder bitmap. The draw and buffer
+ // swap below can run while the next update is being decompressed.
+ public bool Upload(Bitmap image,Rectangle damage){
+  if(initialized&&damage.IsEmpty)return true;
   if(!wglMakeCurrent(dc,context))return false;
   try{
-   if(!initialized||upload){
-    var data=image.LockBits(new Rectangle(Point.Empty,image.Size),ImageLockMode.ReadOnly,PixelFormat.Format32bppRgb);
-    try{
-     if(data.Stride!=image.Width*4)return false;
-     if(!initialized)glTexImage2D(Texture,0,0x8051,image.Width,image.Height,0,0x80E1,0x1401,data.Scan0);
-     else glTexSubImage2D(Texture,0,0,0,image.Width,image.Height,0x80E1,0x1401,data.Scan0);
-     initialized=true;
-    }finally{image.UnlockBits(data);}
-   }
+   var all=new Rectangle(Point.Empty,image.Size);
+   var data=image.LockBits(all,ImageLockMode.ReadOnly,PixelFormat.Format32bppRgb);
+   try{
+    if(data.Stride!=image.Width*4)return false;
+    if(!initialized)glTexImage2D(Texture,0,0x8051,image.Width,image.Height,0,0x80E1,0x1401,data.Scan0);
+    else{
+     damage.Intersect(all);
+     if(damage.IsEmpty)return true;
+     glPixelStorei(0x0CF2,image.Width); // GL_UNPACK_ROW_LENGTH
+     glTexSubImage2D(Texture,0,damage.X,damage.Y,damage.Width,damage.Height,0x80E1,0x1401,
+        IntPtr.Add(data.Scan0,damage.Y*data.Stride+damage.X*4));
+     glPixelStorei(0x0CF2,0);
+    }
+    initialized=true;
+    return glGetError()==0;
+   }finally{image.UnlockBits(data);}
+  }finally{wglMakeCurrent(IntPtr.Zero,IntPtr.Zero);}
+ }
+ public bool Draw(Bitmap image,Rectangle box,Size windowSize,Point pointer,bool upload,byte[] sample=null){
+  return Upload(image,upload?new Rectangle(Point.Empty,image.Size):Rectangle.Empty)&&Present(image.Size,box,windowSize,pointer,sample);
+ }
+ public bool Present(Size image,Rectangle box,Size windowSize,Point pointer,byte[] sample=null){
+  if(!wglMakeCurrent(dc,context))return false;
+  try{
    glClear(0x4000);glViewport(box.Left,windowSize.Height-box.Bottom,box.Width,box.Height);
    glEnable(Texture);glColor3f(1,1,1);glBegin(7);
    glTexCoord2f(0,0);glVertex2f(-1,1);glTexCoord2f(1,0);glVertex2f(1,1);

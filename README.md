@@ -1,6 +1,8 @@
-# Connection 1.5 | Offline Windows x64 GUI
+# Connection 1.6 | Offline Windows x64 GUI
 
-Quit older versions and run version 1.5 on both PCs (Windows 10/11 x64, .NET Framework 4.8). Host on this laptop with its existing Parsec Virtual Display Adapter. No receiver driver, account, installer, script files or internet needed. The stream works locally without a dedicated GPU. Compression, motion detection and decoding use the CPU. When supported, Windows DXGI captures the host screen and OpenGL displays it on the receiver.
+[Download Connection.exe for Windows x64](https://github.com/naveen924611/Connection/raw/refs/heads/main/release/Connection.exe) or browse [version tags](https://github.com/naveen924611/Connection/tags). Copy the same EXE to both PCs. Quit the old version with Ctrl+Q before starting the update.
+
+Use Windows 10/11 x64 with .NET Framework 4.8. The host requires an installed, working Parsec Virtual Display Adapter. The driver is not included. No receiver driver, account, installer, script files or internet needed. The stream works locally without a dedicated GPU. Compression, motion detection and decoding use the CPU. When supported, Windows DXGI captures the host screen and OpenGL displays it on the receiver.
 
 ## Wireless setup
 
@@ -26,7 +28,7 @@ The receiver starts maximized with a normal title bar. Restore to resize or move
 - Esc in windowed mode, X or Alt+F4 disconnects and returns to the main window.
 - Ctrl+Q quits the app on this PC. The receiver uses its own keyboard for these shortcuts.
 
-If an older version is open, Esc in its viewer disconnects. Close the Connection main window on both PCs and start the new executables. Only version 1.5 peers appear in the new discovery list. Existing saved trust still works.
+If an older version is open, Esc in its viewer disconnects. Close the Connection main window on both PCs and start the new executables. Only version 1.6 peers appear in the new discovery list. Existing saved trust still works.
 
 ## Limits and diagnostics
 
@@ -34,12 +36,18 @@ The app requests a 720p or 1080p extra display and can switch Windows to Extend.
 
 Connection.exe --test checks encrypted loopback and edge tiles. Connection.exe --display-test briefly attaches a virtual display, renders a colored window, verifies the decoded color over loopback and releases the display. Use only on the host.
 
-The host shows capture mode, updates sent per second and approximate image payload Mbps. When the desktop is static, low update counts are expected. The numbers do not measure TV refresh. Resource limits use logical processors, physical memory, load on both computers and elapsed processing time. One frame may be in flight while another is being prepared. Every reused 32-pixel motion tile is compared to its previous source. Exposed areas use PNG or JPEG. Full images handle large changes and periodic resynchronization.
+The host shows capture mode, updates sent per second and approximate image payload Mbps. When the desktop is static, low update counts are expected. The numbers do not measure TV refresh. Resource limits use logical processors, physical memory, load on both computers and elapsed processing time. One frame may be in flight while another is being prepared. Every reused 32-pixel motion tile is compared to its previous source. Windows XPRESS compresses repetitive pixels losslessly. PNG and JPEG handle other patches. Detailed photos and full-motion video may lose detail. The viewer updates only the affected GPU texture region and can decode while the GPU presents. Full images handle large changes and periodic resynchronization.
 
-Run check.ps1 perf for the repeatable 1080p text drag and scroll benchmark. This compares local encoding and decoding with the previous tile algorithm, excluding capture, network and presentation. Connection.exe --display-test --1080p runs a moving-window test over loopback. Add --cpu to disable GPU capture. The app is a GUI executable, so redirect stdout and stderr to inspect the results.
+Run `check.ps1 perf` for the local 1080p text benchmark comparing tile-only and motion modes. It excludes capture, network and presentation. Run `check.ps1 paint` to compare CPU scaling paths and full versus partial GPU uploads on this machine. Connection.exe --display-test --1080p runs a moving-window test over loopback. Add --cpu to disable GPU capture. The app is a GUI executable, so redirect stdout and stderr to inspect the results.
 
-Run check.ps1 to test mixed DPI, moving patches, viewer controls and encrypted loopback. Rebuild into the release folder using build.ps1 with Connection.cs, Home.cs, Viewer.cs, Pair.cs, Performance.cs, Presenter.cs, Duplication.cs, Motion.cs, CaptureBuffer.cs, Group.ps1 and Probe.cs. The virtual adapter interface reference is https://github.com/nomi-san/parsec-vdd/blob/master/core/parsec-vdd.h . No runtime download or web request is made.
+## Build, test and publish
 
+From PowerShell in the repository root, run `.\build.ps1` to build `release\Connection.exe` with the Windows .NET Framework compiler. Run `.\check.ps1` for pixel, motion, window, GPU and encrypted loopback checks. For a host release also run the virtual display tests in both capture modes. The app stays offline during use.
 
+For a new version, update the assembly and UI versions, increment the discovery protocol if compatibility changes, then build and commit the reviewed source and release EXE together. Run `.\publish.ps1` from a clean main branch to retest, tag the committed version, push main and the tag together and verify the remote hashes. It uses local Git authentication. Existing version tags are never replaced.
 
+## 1.6 test results
 
+On an i7-1255U with Intel Iris Xe, one 1080p moving-window run over encrypted loopback delivered 49.9 decoded updates/s with DXGI and 24.8 with CPU capture. A 320 x 320 GPU update took a median 0.40 ms to submit and swap versus 1.87 ms for a full 1080p upload. CPU scaling to 1600 x 900 measured 3.54 ms versus 13.19 ms with the previous GDI+ path. These short local runs do not measure wireless latency, physical TV refresh or performance on an i3.
+
+The virtual adapter uses the [Parsec VDD interface](https://github.com/nomi-san/parsec-vdd/blob/master/core/parsec-vdd.h). The GPU path uses [Windows Desktop Duplication](https://learn.microsoft.com/en-us/windows/win32/direct3ddxgi/desktop-dup-api).

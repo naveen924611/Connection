@@ -53,21 +53,23 @@ static unsafe class Motion {
   }
   patches.Add(rect);
  }
- public static byte[] Encode(Bitmap last,Bitmap now,Point previous,Point cursor){
+ public static byte[] Encode(Bitmap last,Bitmap now,Point previous,Point cursor,Rectangle damage=default(Rectangle),Point delta=default(Point)){
   var all=new Rectangle(Point.Empty,now.Size);
   if(last==null)return Frames.Pack(now,new[]{all},cursor);
+  if(damage.IsEmpty)damage=all;
   var patches=new List<Rectangle>();var moves=new List<Rectangle>();
   var a=last.LockBits(all,ImageLockMode.ReadOnly,last.PixelFormat);
   var b=now.LockBits(all,ImageLockMode.ReadOnly,now.PixelFormat);
   int dx=0,dy=0,area=0;
   try{
-   if(cursor.X>=0&&previous.X>=0&&cursor!=previous){
+   if(!delta.IsEmpty){dx=delta.X;dy=delta.Y;}
+   else if(cursor.X>=0&&previous.X>=0&&cursor!=previous){
     dx=cursor.X-previous.X;dy=cursor.Y-previous.Y;
    }else dy=Scroll(a,b);
-   for(int y=0;y<all.Height;y+=Step){
+   for(int y=damage.Top/Step*Step;y<damage.Bottom;y+=Step){
     int h=Math.Min(Step,all.Height-y),start=0,kind=0;
-    for(int x=0;;x+=Step){
-     int w=Math.Min(Step,all.Width-x),next=0;
+    for(int x=damage.Left/Step*Step;;x+=Step){
+     int w=x>=damage.Right?0:Math.Min(Step,all.Width-x),next=0;
      if(w>0&&!Equal(a,b,x,y,w,h,0,0))
       next=(dx!=0||dy!=0)&&Equal(a,b,x,y,w,h,dx,dy)?1:2;
      if(next!=kind){
@@ -89,7 +91,7 @@ static unsafe class Motion {
   });
   return Frames.Pack(now,patches.ToArray(),cursor,moves,dx,dy);
  }
- public static void Apply(Bitmap canvas,BinaryReader reader,int count){
+ public static void Apply(Bitmap canvas,BinaryReader reader,int count,ref Rectangle damage){
   if(count<1||count>512)throw new IOException("Invalid move count");
   int dx=reader.ReadInt32(),dy=reader.ReadInt32(),w=canvas.Width,h=canvas.Height;
   if(dx<=-w||dx>=w||dy<=-h||dy>=h)throw new IOException("Invalid motion");
@@ -99,6 +101,7 @@ static unsafe class Motion {
    for(int i=0;i<count;i++){
     int x=reader.ReadUInt16(),y=reader.ReadUInt16(),rw=reader.ReadUInt16(),rh=reader.ReadUInt16();
     if(rw<1||rh<1||x+rw>w||y+rh>h||x-dx<0||y-dy<0||x-dx+rw>w||y-dy+rh>h||(budget-=rw*rh)<0)throw new IOException("Invalid move bounds");
+    Frames.AddDamage(ref damage,new Rectangle(x,y,rw,rh));
     for(int j=0;j<rh;j++){
      int row=y+(dy>0?rh-1-j:j);
      byte* p=(byte*)data.Scan0+row*data.Stride+x*4;
@@ -108,4 +111,3 @@ static unsafe class Motion {
   }finally{canvas.UnlockBits(data);}
  }
 }
-

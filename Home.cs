@@ -38,7 +38,7 @@ class Home:Form {
   SuspendLayout();
   AutoScaleMode=AutoScaleMode.Dpi;AutoScaleDimensions=new SizeF(96,96);
   Font=new Font("Segoe UI",10);ForeColor=Ink;BackColor=Color.FromArgb(240,245,248);
-  Text="Connection  •  1.5";StartPosition=FormStartPosition.CenterScreen;FormBorderStyle=FormBorderStyle.Sizable;MaximizeBox=true;AutoScroll=true;ClientSize=new Size(532,513);
+  Text="Connection  •  1.6";StartPosition=FormStartPosition.CenterScreen;FormBorderStyle=FormBorderStyle.Sizable;MaximizeBox=true;AutoScroll=true;ClientSize=new Size(532,513);
   Caption("Connection",18,20,true);
   Caption("Offline display sharing    /    "+Environment.MachineName,65,10,false);
   host=Btn("Extend this PC",28,106,232,()=>SelectMode(true));
@@ -137,10 +137,10 @@ class Home:Form {
   var a=u.Address.GetAddressBytes();var b=peer.GetAddressBytes();var m=u.IPv4Mask.GetAddressBytes();
   return b.Length==4&&!peer.Equals(u.Address)&&Enumerable.Range(0,4).All(i=>((a[i]^b[i])&m[i])==0);
  }
- static byte[] Hello(){return Encoding.UTF8.GetBytes("CONNECTION/5 "+Environment.MachineName);}
+ static byte[] Hello(){return Encoding.UTF8.GetBytes("CONNECTION/6 "+Environment.MachineName);}
  static string Decode(byte[] b){
   string s=Encoding.UTF8.GetString(b);
-  return b.Length<=128&&s.StartsWith("CONNECTION/5 ",StringComparison.Ordinal)&&s.Length>13&&s.Skip(13).All(c=>char.IsLetterOrDigit(c)||c=='-'||c=='_')?s.Substring(13):null;
+  return b.Length<=128&&s.StartsWith("CONNECTION/6 ",StringComparison.Ordinal)&&s.Length>13&&s.Skip(13).All(c=>char.IsLetterOrDigit(c)||c=='-'||c=='_')?s.Substring(13):null;
  }
  static void Advertise(UnicastIPAddressInformation u){
   using(var sock=new UdpClient(new IPEndPoint(u.Address,0))){
@@ -222,11 +222,3 @@ class Home:Form {
   }
  }
 }
-
-
-
-
-
-
-
-

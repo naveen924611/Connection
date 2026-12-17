@@ -28,6 +28,44 @@ sealed class Duplication:IDisposable {
  delegate int Acquire(IntPtr self,uint timeout,out Info info,out IntPtr resource);
  delegate int ReleaseFrame(IntPtr self);
  delegate void DescribeTexture(IntPtr self,out Texture desc);
+ [StructLayout(LayoutKind.Sequential)]
+ struct Box {public int left,top,front,right,bottom,back;}
+ delegate void CopyRegion(IntPtr self,IntPtr dst,uint index,int x,int y,int z,IntPtr src,uint srcIndex,ref Box box);
+ delegate int Metadata(IntPtr session,int size,IntPtr rects,out int bytes);
+ Metadata getDirty,getMoves;
+ CopyRegion region;
+ readonly int[] rectangles=new int[4096];
+ public Rectangle Damage {get;private set;}
+ public Point Delta {get;private set;}
+ unsafe bool ReadRects(Metadata get,int stride,Rectangle bounds,ref Rectangle damage){
+  int length;int largest=0;
+  fixed(int* buffer=rectangles){
+   if(get(session,rectangles.Length*4,(IntPtr)buffer,out length)!=0||length<0||
+      length>rectangles.Length*4||length%(4*stride)!=0)return false;
+   for(int i=0;i<length/4;i+=stride){
+    int k=i+stride-4;
+    int x=buffer[k],y=buffer[k+1],r=buffer[k+2],b=buffer[k+3];
+    if(x<0||y<0||r<=x||b<=y||r>bounds.Width||b>bounds.Height)return false;
+    var rect=Rectangle.FromLTRB(x,y,r,b);
+    Frames.AddDamage(ref damage,rect);
+    if(stride==6&&rect.Width*rect.Height>largest){
+     largest=rect.Width*rect.Height;
+     if(buffer[i]>=0&&buffer[i+1]>=0&&buffer[i]<bounds.Width&&buffer[i+1]<bounds.Height)
+      Delta=new Point(x-buffer[i],y-buffer[i+1]);
+    }
+   }
+  }
+  return true;
+ }
+ // Include move destinations and dirty rectangles. Any incomplete metadata
+ // triggers a full copy. Sample the final surface, never infer dirty pixels.
+ Rectangle Changed(Rectangle all,Info info,bool full){
+  Delta=Point.Empty;Rectangle damage=Rectangle.Empty;
+  if(full||info.metadata==0||!ReadRects(getMoves,6,all,ref damage)||
+     !ReadRects(getDirty,4,all,ref damage)||damage.IsEmpty||
+     damage.Width*damage.Height>=all.Width*all.Height*2/3)return all;
+  return damage;
+ }
  delegate void CopyTexture(IntPtr self,IntPtr dst,IntPtr src);
  delegate int Map(IntPtr self,IntPtr resource,uint index,uint mode,uint flags,out Mapped view);
  delegate void Unmap(IntPtr self,IntPtr resource,uint index);
@@ -73,14 +111,17 @@ sealed class Duplication:IDisposable {
   }finally{Release(ref ext);}
   var desc=new Texture{width=(uint)bounds.Width,height=(uint)bounds.Height,mips=1,layers=1,format=87,samples=1,usage=3,access=0x20000};
   if(Method<CreateTexture>(device,5)(device,ref desc,IntPtr.Zero,out staging)<0)return false;
+  region=Method<CopyRegion>(context,46);
+  getDirty=Method<Metadata>(session,9);getMoves=Method<Metadata>(session,10);
   acquire=Method<Acquire>(session,8);releaseFrame=Method<ReleaseFrame>(session,14);
   blit=Method<CopyTexture>(context,47);map=Method<Map>(context,14);unmap=Method<Unmap>(context,15);
   return true;
  }
  // 1 fresh, 0 unchanged, -1 lost or unsupported.
- public int Read(Bitmap dst,bool first){
+ public int Read(Bitmap dst,Bitmap previous,uint timeout){
+  bool first=previous==null;
   for(int i=0;i<4;i++){
-   int state=Next(dst,first);
+   int state=Next(dst,previous,timeout);
    if(state!=1||!first)return state;
    for(int y=20;y<dst.Height;y+=107)for(int x=30;x<dst.Width;x+=131)
     if((dst.GetPixel(x,y).ToArgb()&0xffffff)!=0)return 1;
@@ -88,8 +129,9 @@ sealed class Duplication:IDisposable {
   }
   return -1;
  }
- int Next(Bitmap dst,bool first){
-  Info info;IntPtr resource;int result=acquire(session,first?500u:1u,out info,out resource);
+ int Next(Bitmap dst,Bitmap previous,uint timeout){
+  bool first=previous==null;
+  Info info;IntPtr resource;int result=acquire(session,first?500u:timeout,out info,out resource);
   if(result==unchecked((int)0x887a0027)&&!first)return 0;
   if(result<0)return -1;
   IntPtr texture=IntPtr.Zero;
@@ -98,21 +140,39 @@ sealed class Duplication:IDisposable {
    if(Marshal.QueryInterface(resource,ref textureId,out texture)<0)return -1;
    Texture desc;Method<DescribeTexture>(texture,10)(texture,out desc);
    if(desc.width!=dst.Width||desc.height!=dst.Height||desc.format!=87)return -1;
-   blit(context,staging,texture);
+   var all=new Rectangle(Point.Empty,dst.Size);
+   Damage=Changed(all,info,first);
+   if(Damage==all)blit(context,staging,texture);
+   else{
+    var box=new Box{left=Damage.X,top=Damage.Y,right=Damage.Right,bottom=Damage.Bottom,back=1};
+    region(context,staging,0,0,0,0,texture,0,ref box);
+   }
   }finally{Release(ref texture);Release(ref resource);releaseFrame(session);}
+  // The destination alternates between two buffers. Restore its baseline
+  // while the GPU transfers the new region into staging memory.
+  if(Damage.Size!=dst.Size){
+   var all=new Rectangle(Point.Empty,dst.Size);
+   var prev=previous.LockBits(all,ImageLockMode.ReadOnly,previous.PixelFormat);
+   try{
+    var next=dst.LockBits(all,ImageLockMode.WriteOnly,dst.PixelFormat);
+    try{
+     if(prev.Stride!=dst.Width*4||next.Stride!=prev.Stride)return -1;
+     Copy(next.Scan0,prev.Scan0,(UIntPtr)(uint)(dst.Height*prev.Stride));
+    }finally{dst.UnlockBits(next);}
+   }finally{previous.UnlockBits(prev);}
+  }
   Mapped view;
   if(map(context,staging,0,1,0,out view)<0)return -1;
   try{
-   int bytes=dst.Width*4;
+   int bytes=Damage.Width*4;
    if(view.pitch<bytes||view.data==IntPtr.Zero)return -1;
-   var data=dst.LockBits(new Rectangle(Point.Empty,dst.Size),ImageLockMode.WriteOnly,dst.PixelFormat);
+   var data=dst.LockBits(Damage,ImageLockMode.WriteOnly,dst.PixelFormat);
    try{
-    if(data.Stride==bytes&&view.pitch==bytes)Copy(data.Scan0,view.data,(UIntPtr)(uint)(bytes*dst.Height));
-    else for(int y=0;y<dst.Height;y++)Copy(IntPtr.Add(data.Scan0,y*data.Stride),IntPtr.Add(view.data,y*view.pitch),(UIntPtr)(uint)bytes);
+    if(data.Stride==bytes&&view.pitch==bytes)Copy(data.Scan0,view.data,(UIntPtr)(uint)(bytes*Damage.Height));
+    else for(int y=0;y<Damage.Height;y++)Copy(IntPtr.Add(data.Scan0,y*data.Stride),IntPtr.Add(view.data,y*view.pitch),(UIntPtr)(uint)bytes);
    }finally{dst.UnlockBits(data);}
   }finally{unmap(context,staging,0);}
   return 1;
  }
  public void Dispose(){Release(ref staging);Release(ref session);Release(ref context);Release(ref device);}
 }
-
