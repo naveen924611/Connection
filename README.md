@@ -1,4 +1,4 @@
-# Connection 1.6 | Offline Windows x64 GUI
+# Connection 1.7 | Offline Windows x64 GUI
 
 [Download Connection.exe for Windows x64](https://github.com/naveen924611/Connection/raw/refs/heads/main/release/Connection.exe) or browse [version tags](https://github.com/naveen924611/Connection/tags). Copy the same EXE to both PCs. Quit the old version with Ctrl+Q before starting the update.
 
@@ -16,6 +16,24 @@ Use Windows 10/11 x64 with .NET Framework 4.8. The host requires an installed, w
 3. Move a window with Win+Shift+Right. Use the host keyboard and mouse. Use Stop sharing on the host to disconnect.
 4. If no host appears, check both laptops share a wireless subnet and broadcasts are allowed. Allow the app only on trusted networks (receiver inbound UDP 48629, host inbound TCP 48628). Do not disable the firewall or forward ports.
 
+## Test performance on the two PCs
+
+Choose 1080p Adaptive on the host and leave GPU display enabled on the receiver. After connecting, let the display settle for a few seconds. Keep the monitor visible while you drag a window around and scroll a text document for 30 seconds. Repeat with CPU capture or 720p to compare. Test one screen first, then add more.
+
+- **F7** on the receiver shows or hides the monitor, including in fullscreen. The host shows live statistics in its connection window.
+- **Record CSV** or **F9** starts and stops recording on the selected computer. **Open logs** opens `%LOCALAPPDATA%\Connection\Metrics`. Press F9 on both for detailed timings from each endpoint. The host log also includes the most recent receiver FPS, CPU, memory and p95 frame gap sent over the encrypted session. No images, IP addresses or pairing keys are written to these logs.
+- **FPS** counts new image updates sent by the host or distinct image frames painted by the viewer per sampling interval. Cursor-only messages, unchanged screen heartbeats and repeated repaints are excluded. Idle FPS may fall to zero.
+- **RTT** is the Windows estimate of TCP round-trip time in milliseconds. It excludes display scanout and is not a measurement of input-to-photon latency. Unsupported estimates show n/a or -1 in CSV. See [Windows TCP_INFO](https://learn.microsoft.com/en-us/windows/win32/api/mstcpip/ns-mstcpip-tcp_info_v0).
+- **p95 gap** measures the slow end of frame spacing. At 60 FPS, a steady stream delivers one frame every 16.7 ms. Large gaps during sustained motion indicate stutter. Check CPU, network RTT and send versus paint FPS alongside it.
+- **CPU** is the app's share of all logical processors. **RAM** is process working set in MiB. They include all screens in the process. Mbps measures the image payload. Timings include waiting for the desktop on capture and may include UI scheduling on decode. GPU paint time measures submission and buffer swap.
+
+## More than one remote display
+
+1. Choose a free position on the host before sharing. Right, left, above and below align a new screen beside the primary display. Windows layout leaves placement to Windows.
+2. Once the first receiver connects, click **+ Add screen** on the host. Choose a different position and start sharing in the new window. Connect the next receiver. Only one session waits for a connection at a time. Each active stream has its own stop button.
+3. Keep any Wi-Fi Direct group open for the duration. Extra outputs require driver support and share CPU, graphics and wireless capacity. Adding or removing a screen can interrupt capture briefly. Connection retries GPU capture after a layout change. If Windows moves an existing screen, reconnect that session.
+4. If you use one desktop with two physical monitors, open a viewer instance per screen. Restore and drag each viewer to its intended display before pressing F11. A single physical TV has one panel.
+
 ## Viewer and TV controls
 
 The receiver starts maximized with a normal title bar. Restore to resize or move it to the TV. The viewer preserves the desktop aspect ratio. The diagonal size of a TV does not determine its resolution. The highest stream size is 1920 x 1080 even on a 4K TV.
@@ -28,7 +46,7 @@ The receiver starts maximized with a normal title bar. Restore to resize or move
 - Esc in windowed mode, X or Alt+F4 disconnects and returns to the main window.
 - Ctrl+Q quits the app on this PC. The receiver uses its own keyboard for these shortcuts.
 
-If an older version is open, Esc in its viewer disconnects. Close the Connection main window on both PCs and start the new executables. Only version 1.6 peers appear in the new discovery list. Existing saved trust still works.
+If an older version is open, Esc in its viewer disconnects. Close the Connection main window on both PCs and start the new executables. Only version 1.7 peers appear in the new discovery list. Existing saved trust still works.
 
 ## Limits and diagnostics
 
@@ -45,6 +63,12 @@ Run `check.ps1 perf` for the local 1080p text benchmark comparing tile-only and 
 From PowerShell in the repository root, run `.\build.ps1` to build `release\Connection.exe` with the Windows .NET Framework compiler. Run `.\check.ps1` for pixel, motion, window, GPU and encrypted loopback checks. For a host release also run the virtual display tests in both capture modes. The app stays offline during use.
 
 For a new version, update the assembly and UI versions, increment the discovery protocol if compatibility changes, then build and commit the reviewed source and release EXE together. Run `.\publish.ps1` from a clean main branch to retest, tag the committed version, push main and the tag together and verify the remote hashes. It uses local Git authentication. Existing version tags are never replaced.
+
+## 1.7 test results
+
+On an i7-1255U with Intel Iris Xe, the last four one-second receiver samples of a 1080p moving-window test were 60.1, 60.3, 58.8 and 59.3 FPS. Initial setup was slower. This used an encrypted loopback stream with a windowed viewer. The CPU-only 1080p capture test decoded 27 updates/s. Two concurrent 1080p virtual outputs with separate encrypted streams also passed a local smoke test. Switching layouts briefly reduced FPS. Actual performance on another computer, Wi-Fi and the TV will vary.
+
+Use `.\check.ps1 session` to run the live loopback benchmark or `.\check.ps1 dual` for the two-screen test. Start with one active screen and close any other sessions first. These tests temporarily create and remove real virtual displays. Both endpoints and test windows run in one process, so resource metrics include all three. `Connection.exe --layout-test` tests the four positions and cleanup.
 
 ## 1.6 test results
 

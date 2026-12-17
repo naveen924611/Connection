@@ -120,12 +120,12 @@ sealed class Duplication:IDisposable {
  // 1 fresh, 0 unchanged, -1 lost or unsupported.
  public int Read(Bitmap dst,Bitmap previous,uint timeout){
   bool first=previous==null;
-  for(int i=0;i<4;i++){
+  for(int i=0;i<12;i++){
    int state=Next(dst,previous,timeout);
    if(state!=1||!first)return state;
    for(int y=20;y<dst.Height;y+=107)for(int x=30;x<dst.Width;x+=131)
     if((dst.GetPixel(x,y).ToArgb()&0xffffff)!=0)return 1;
-   Console.WriteLine("Waiting for initialized desktop surface");
+   System.Threading.Thread.Sleep(35);
   }
   return -1;
  }
@@ -175,4 +175,36 @@ sealed class Duplication:IDisposable {
   return 1;
  }
  public void Dispose(){Release(ref staging);Release(ref session);Release(ref context);Release(ref device);}
+}
+
+// A newly attached display may provide blank frames briefly. Adding or
+// removing another monitor may invalidate an existing duplication session.
+sealed class ScreenCapture:IDisposable {
+ readonly string name;
+ readonly Rectangle rect;
+ readonly bool enabled;
+ static int generation;
+ public static void LayoutChanged(){System.Threading.Interlocked.Increment(ref generation);}
+ int seen=System.Threading.Volatile.Read(ref generation);
+ int attempts;
+ readonly System.Diagnostics.Stopwatch elapsed=new System.Diagnostics.Stopwatch();
+ public Duplication Device {get;private set;}
+ public ScreenCapture(string name,Rectangle rect,bool enabled){
+  this.name=name;this.rect=rect;this.enabled=enabled;
+  if(enabled)Device=Duplication.Open(name,rect);
+  elapsed.Start();
+ }
+ public bool Retry(){
+  int current=System.Threading.Volatile.Read(ref generation);
+  if(current!=seen){seen=current;attempts=0;elapsed.Restart();}
+  if(!enabled||Device!=null||attempts>=3||elapsed.ElapsedMilliseconds<650*(1<<attempts))return false;
+  attempts++;elapsed.Restart();
+  Device=Duplication.Open(name,rect);
+  return Device!=null;
+ }
+ public void Lost(){
+  if(elapsed.ElapsedMilliseconds>3000)attempts=0;
+  Dispose();elapsed.Restart();
+ }
+ public void Dispose(){if(Device!=null){Device.Dispose();Device=null;}}
 }

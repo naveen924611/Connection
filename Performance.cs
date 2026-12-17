@@ -15,6 +15,8 @@ class Performance {
  public static readonly bool Fast=Environment.ProcessorCount>=8&&Read().total>=11UL*1024*1024*1024;
  readonly int floor=Fast?17:Environment.ProcessorCount>=6?25:33;
  int local,remote;
+ public volatile bool Accelerated;
+ int lightSamples;
  long idle,kernel,user;
  readonly Stopwatch sample=Stopwatch.StartNew();
  double work;
@@ -28,8 +30,15 @@ class Performance {
      double load=total>0?1-(double)(i-idle)/total:0;
      idle=i;kernel=k;user=u;
      var mem=Read();
+     // A smaller PC with working acceleration can still reach the
+     // 60 Hz target. Increase gradually and back off on system pressure.
+     lightSamples=Accelerated&&load<.65&&mem.load<82?Math.Min(3,lightSamples+1):0;
      if(load>.88||mem.load>=90)local=Math.Min(85,local+10);
-     else if(load<.75&&mem.load<85)local=Math.Max(floor,local-4);
+     else if(load<.75&&mem.load<85){
+      int lower=lightSamples>=2?17:floor;
+      if(local>lower)local=Math.Max(lower,local-4);
+      else if(!Accelerated)local=Math.Max(local,floor);
+     }
     }
    }
    return local;

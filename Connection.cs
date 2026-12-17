@@ -11,7 +11,7 @@ using System.Threading;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using Microsoft.Win32.SafeHandles;
-[assembly:System.Reflection.AssemblyVersion("1.6.0.0")]
+[assembly:System.Reflection.AssemblyVersion("1.7.0.0")]
 [assembly:System.Reflection.AssemblyProduct("Connection")]
 
 class MonitorLease:IDisposable {
@@ -39,24 +39,33 @@ class MonitorLease:IDisposable {
  }
  public Rectangle Start(){
   var before=Screens();
+  var original=before.Select(App.Device).ToArray();
   var guid=new Guid("00b41627-04c4-429e-a26e-0265cf50c8fa");
   char[] buf=new char[4096];
   if(List(ref guid,null,buf,buf.Length,0)!=0||buf[0]==0)throw new Exception("No active Parsec Virtual Display Adapter. Use this PC as receiver.");
   h=CreateFile(new string(buf).Split('\0')[0],0xc0000000,3,IntPtr.Zero,3,0,IntPtr.Zero);
   if(h.IsInvalid)throw new System.ComponentModel.Win32Exception();
   index=Call(0x22e004);
-  if(index<0)throw new Exception("Virtual display unavailable");
+  Console.WriteLine("Monitor lease "+index);if(index<0)throw new Exception("Virtual display unavailable");
   timer=new System.Threading.Timer(delegate{lock(this){if(index>=0)try{Call(0x22a00c);}catch{}}},null,0,90);
   for(int i=0;i<60;i++){
    Thread.Sleep(200);
-   var now=Screens();if(now.Length==before.Length+1 && before.All(x=>now.Contains(x)))return now.Single(x=>!before.Contains(x)); if(i==10 && before.Length==1)Console.WriteLine("Extend result "+SetDisplayConfig(0,IntPtr.Zero,0,IntPtr.Zero,0x84));
-   if(i==12)Console.WriteLine("If Windows is duplicating, press Win+P and select Extend.");
+   var now=Screens();
+   if(now.Length==before.Length+1 && before.All(x=>now.Contains(x))){
+    var added=now.Single(x=>!before.Contains(x));
+    if(!added.Contains(Point.Empty)&&!original.Contains(App.Device(added))){
+     ScreenCapture.LayoutChanged();return added;
+    }
+   }
+   if(i==10&&now.Length==before.Length&&before.Length==1)
+    Console.WriteLine("Extend result "+SetDisplayConfig(0,IntPtr.Zero,0,IntPtr.Zero,0x84));
+   if(i==25)Console.WriteLine("After extend "+string.Join(" ",now.Select(x=>App.Device(x)+x)));
   }
   throw new Exception("No new extended screen detected. Check Windows display settings.");
  }
  public void Dispose(){lock(this){
   if(timer!=null)timer.Dispose();
-  try{if(index>=0)Call(0x22a008);}finally{index=-1;if(h!=null)h.Dispose();}
+  try{if(index>=0){Call(0x22a008);ScreenCapture.LayoutChanged();}}finally{index=-1;if(h!=null)h.Dispose();}
  }}
 }
 class Link {
@@ -193,13 +202,40 @@ class App {
  [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern bool GetMonitorInfo(IntPtr monitor,[In,Out] byte[] info);
  [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern bool EnumDisplaySettings(string dev,int mode,[In,Out] byte[] dm);
  [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int ChangeDisplaySettingsEx(string dev,byte[] dm,IntPtr hwnd,int flags,IntPtr param);
- static string Device(Rectangle r){
+ internal static string Device(Rectangle r){
   byte[] info=new byte[104];info[0]=104;
   if(!GetMonitorInfo(MonitorFromPoint(new Point(r.X+r.Width/2,r.Y+r.Height/2),0),info))throw new IOException("Display disappeared");
   return System.Text.Encoding.Unicode.GetString(info,40,64).TrimEnd((char)0);
  }
+ public static readonly object LayoutLock=new object();
+ public static Rectangle Place(Rectangle rect,int side){
+  if(side==0)return rect;
+  var others=MonitorLease.Screens().Where(x=>x!=rect).ToArray();
+  if(!others.Any()||rect.Contains(Point.Empty))throw new IOException("Cannot move primary screen.");
+  var primary=others.First(x=>x.Contains(Point.Empty));
+  Rectangle desired=new Rectangle(primary.Location,rect.Size);
+  if(side==1)desired.X=primary.Right;
+  if(side==2)desired.X=primary.Left-rect.Width;
+  if(side==3)desired.Y=primary.Top-rect.Height;
+  if(side==4)desired.Y=primary.Bottom;
+  foreach(var other in others)if(other.IntersectsWith(desired))
+    throw new IOException("That side is occupied. Choose another side or Windows layout.");
+  if(desired==rect)return rect;
+  string dev=Device(rect);byte[] dm=new byte[220];dm[68]=220;
+  if(!EnumDisplaySettings(dev,-1,dm))throw new IOException("Cannot read display mode");
+  BitConverter.GetBytes(0x20).CopyTo(dm,72);
+  BitConverter.GetBytes(desired.X).CopyTo(dm,76);BitConverter.GetBytes(desired.Y).CopyTo(dm,80);
+  if(ChangeDisplaySettingsEx(dev,dm,IntPtr.Zero,0,IntPtr.Zero)!=0)throw new IOException("Windows rejected screen position.");
+  for(int i=0;i<20;i++){
+   Thread.Sleep(100);
+   if(MonitorLease.Screens().Contains(desired)&&Device(desired)==dev){ScreenCapture.LayoutChanged();return desired;}
+  }
+  throw new IOException("Position unavailable. Choose Windows layout.");
+ }
  public static Rectangle Small(Rectangle r,int target=1280){
-  Thread.Sleep(1500);Console.WriteLine(string.Join(" ",MonitorLease.Screens().Select(z=>Device(z)+z)));string dev=Device(r);byte[] dm=new byte[220];dm[68]=220;
+  string dev=Device(r);Thread.Sleep(1500);
+  if(!MonitorLease.Screens().Contains(r)||r.Contains(Point.Empty)||Device(r)!=dev)throw new IOException("Virtual display moved during setup.");
+  byte[] dm=new byte[220];dm[68]=220;
   if(EnumDisplaySettings(dev,-1,dm)&&(r.Width!=target||r.Height!=target*9/16)){
    BitConverter.GetBytes(0x180000).CopyTo(dm,72);
    BitConverter.GetBytes(target).CopyTo(dm,172);BitConverter.GetBytes(target*9/16).CopyTo(dm,176);
@@ -209,55 +245,61 @@ class App {
    foreach(var screen in MonitorLease.Screens())if(Device(screen)==dev)return screen;
    Thread.Sleep(150);
   }
+  Console.WriteLine("Lost "+dev+" present "+string.Join(" ",MonitorLease.Screens().Select(z=>Device(z)+z)));
   throw new IOException("Virtual display disappeared during mode change. Reconnect.");
  }
- public static volatile bool stop;
- public static void StreamDesktop(Link link,Rectangle rect,int limit,int target=1280,Action<int> animate=null,bool accelerate=true,Action<string> stats=null){
+
+ public static void StreamDesktop(Link link,Rectangle rect,int limit,int target=1280,Action<int> animate=null,bool accelerate=true,Meter meter=null,Func<bool> cancelled=null){
   string dev=Device(rect); Console.WriteLine("Extended display "+dev+" "+rect+" | Esc stops");
   double scale=Math.Min(1,Math.Min((double)target/rect.Width,target*9.0/16/rect.Height));
   int width=(int)(rect.Width*scale),height=(int)(rect.Height*scale);
   using(var pacer=new Pacer())
-  using(var hardware=accelerate&&rect.Width==width&&rect.Height==height?Duplication.Open(dev,rect):null)
+  using(var session=new ScreenCapture(dev,rect,accelerate&&rect.Width==width&&rect.Height==height))
   using(var ca=new CaptureBuffer(width,height))
   using(var cb=new CaptureBuffer(width,height)){
-   bool dxgi=hardware!=null;
+   bool dxgi=session.Device!=null;
    Console.WriteLine(dxgi?"DXGI capture":"CPU capture");
    var a=ca.Image;var b=cb.Image;
    double capture=0,encode=0,ackTime=0,loop=0;long wire=0;
-   var pace=new Performance();var interval=Stopwatch.StartNew();int updates=0;long baseline=0;
+   var pace=new Performance();
    Bitmap last=null,current=a;
    Point previous=new Point(-1,-1);
    var idle=Stopwatch.StartNew();var refresh=Stopwatch.StartNew();
    bool pending=false,paused=false,partial=false,force=false;
    int delay=pace.Local;
-   for(int i=0;!stop&&(limit==0||i<limit);i++){
+   for(int i=0;(cancelled==null||!cancelled())&&(limit==0||i<limit);i++){
     var t=Stopwatch.StartNew();
     if(!MonitorLease.Screens().Contains(rect)||Device(rect)!=dev)throw new IOException("Display layout changed. Reconnect.");
     if(paused){
      link.Send(Frames.Pack(current,new Rectangle[0],previous));
-     paused=Ack(link,pace)==3;force=true;
-     if(paused){Thread.Sleep(300);continue;}
+     paused=Ack(link,pace,meter)==3;force=true;
+     if(paused){if(meter!=null)meter.Tick("Paused");Thread.Sleep(300);continue;}
     }
     if(animate!=null)animate(i);
     var step=Stopwatch.StartNew();
-    int fresh=dxgi?hardware.Read(current,last,idle.ElapsedMilliseconds>180?25u:10u):-1;
+    bool restart=session.Retry();
+    var hardware=session.Device;
+    dxgi=hardware!=null;
+    if(restart)force=true;
+    int fresh=dxgi?hardware.Read(current,restart?null:last,idle.ElapsedMilliseconds>180?25u:14u):-1;
     if(fresh<0){
-     if(dxgi){hardware.Dispose();dxgi=false;force=true;Console.WriteLine("Using CPU fallback");}
+     if(dxgi){session.Lost();dxgi=false;force=true;Console.WriteLine("Using CPU fallback");}
      (current==a?ca:cb).Grab(rect);
     }
+    pace.Accelerated=dxgi;
     Bitmap captured=fresh==0?last:current;
-    capture+=step.Elapsed.TotalMilliseconds;step.Restart();
+    double captureMs=step.Elapsed.TotalMilliseconds;capture+=captureMs;step.Restart();
     Point mouse=Cursor.Position;
     var p=rect.Contains(mouse)?new Point((int)((mouse.X-rect.X)*scale),(int)((mouse.Y-rect.Y)*scale)):new Point(-1,-1);
     // Avoid sending a large periodic keyframe in the middle of a drag.
     bool full=last==null||force||(partial&&refresh.ElapsedMilliseconds>=5000&&
      (idle.ElapsedMilliseconds>=200||refresh.ElapsedMilliseconds>=30000));
     byte[] packet=!full&&fresh==0?Frames.Pack(captured,new Rectangle[0],p):Motion.Encode(full?null:last,captured,previous,p,dxgi?hardware.Damage:Rectangle.Empty,dxgi?hardware.Delta:Point.Empty);
-    encode+=step.Elapsed.TotalMilliseconds;step.Restart();
+    double encodeMs=step.Elapsed.TotalMilliseconds;encode+=encodeMs;step.Restart();
     // Prepare the next change while the receiver processes the prior one.
     // Never transmit a second delta until the first has been acknowledged.
     if(pending){
-     int ack=Ack(link,pace);pending=false;
+     int ack=Ack(link,pace,meter);pending=false;
      if(ack==3){
       // DXGI damage is relative to this acquisition even when the peer
       // pauses. Preserve that baseline for the full refresh on restore.
@@ -271,32 +313,53 @@ class App {
     bool pixels=BitConverter.ToInt32(packet,16)!=0;
     if(pixels||p!=previous||idle.ElapsedMilliseconds>=750){
      if(!MonitorLease.Screens().Contains(rect)||Device(rect)!=dev)throw new IOException("Display changed");
-     if(pixels||previous!=p)updates++;
+     if(meter!=null){meter.Data(packet.Length,captureMs,encodeMs);if(pixels)meter.Frame();}
      wire+=packet.Length;link.Send(packet);pending=true;previous=p;idle.Restart();
      if(full){partial=false;refresh.Restart();}
      else if(pixels)partial=true;
-     delay=pace.Interval(t.Elapsed.TotalMilliseconds);
+     // DXGI spends part of capture waiting on the monitor. Do not
+     // charge that wait against the available work budget a second time.
+     double busy=t.Elapsed.TotalMilliseconds-(dxgi?Math.Min(14,Math.Max(0,captureMs-3)):0);
+     delay=pace.Interval(busy);
     }else if(!dxgi&&idle.ElapsedMilliseconds>220)delay=Math.Min(80,delay+8);
     if(fresh!=0){last=current;current=current==a?b:a;}
     loop+=t.Elapsed.TotalMilliseconds;
-    if(stats!=null&&interval.ElapsedMilliseconds>=1200){
-     double seconds=interval.Elapsed.TotalSeconds;
-     stats(String.Format("{0}p   /   {1} capture   /   {2:F0} updates/s   /   {3:F1} Mbps",height,dxgi?"GPU":"CPU",updates/seconds,(wire-baseline)*8e-6/seconds));
-     interval.Restart();baseline=wire;updates=0;
-    }
+    if(meter!=null)meter.Tick(height+"p "+(dxgi?"GPU":"CPU"));
     // DXGI waits for a real frame. A short lead avoids skipping a refresh
     // when a timer wakes a little late. Keep load and remote limits intact.
     int lead=dxgi&&delay<=17?6:0;
     pacer.Wait(delay-lead-t.Elapsed.TotalMilliseconds);
    }
-   if(pending&&!stop)Ack(link,pace);
+   if(pending&&(cancelled==null||!cancelled()))Ack(link,pace,meter);
    if(limit>0)Console.WriteLine("Capture {0:F2} encode {1:F2} ACK {2:F2} total work {3:F2} ms/frame. Payload {4} bytes. Target {5}ms",capture/limit,encode/limit,ackTime/limit,loop/limit,wire,pace.Local);
   }
  }
- static int Ack(Link link,Performance pace){
-  var a=link.Receive();if(a.Length<1||a.Length>2||a[0]<1||a[0]>3)throw new IOException("Invalid display acknowledgement");
-  if(a.Length==2)pace.Feedback(a[1]);
+ static int Ack(Link link,Performance pace,Meter meter){
+  var a=link.Receive();if(a.Length<1||(a.Length>2&&a.Length!=7)||a[0]<1||a[0]>3)throw new IOException("Invalid display acknowledgement");
+  if(a.Length>=2)pace.Feedback(a[1]);
+  if(meter!=null)meter.Feedback(a);
   return a[0];
+ }
+ static void LayoutTest(){
+  var initial=MonitorLease.Screens();
+  if(initial.Length!=1)throw new Exception("Layout check requires one physical display.");
+  using(var first=new MonitorLease()){
+   var right=Small(first.Start(),1920);
+   foreach(int side in new[]{2,3,4,1}){
+    right=Place(right,side);
+    Console.WriteLine("Position "+side+" "+right);
+   }
+   using(var second=new MonitorLease()){
+    var left=Place(Small(second.Start(),1920),2);
+    Console.WriteLine("Two extra screens: "+left+" "+right);
+    if(!MonitorLease.Screens().Contains(right)||Device(right)==Device(left))throw new IOException("Wrong display assignment");
+   }
+   Thread.Sleep(1000);
+   if(!MonitorLease.Screens().Contains(right))throw new IOException("First monitor lost");
+  }
+  Thread.Sleep(1400);
+  if(!MonitorLease.Screens().SequenceEqual(initial))throw new IOException("Layout did not restore.");
+  Console.WriteLine("Display layout restored.");
  }
  public static IPAddress Local(string s){
   IPAddress ip=IPAddress.Parse(s);var b=ip.GetAddressBytes();
@@ -341,7 +404,7 @@ class App {
  [STAThread] static int Main(string[] args){
   SetProcessDpiAwarenessContext(new IntPtr(-4));
   try{
-   if(args.Length>0){if(args[0]=="--pair-test"){Pair.Test();return 0;}if(args[0]=="--discovery-test"){Home.Check();return 0;}Test(args[0]=="--display-test",args.Contains("--1080p")?1920:1280,!args.Contains("--cpu"));return 0;}
+   if(args.Length>0){if(args[0]=="--layout-test"){LayoutTest();return 0;}if(args[0]=="--pair-test"){Pair.Test();return 0;}if(args[0]=="--discovery-test"){Home.Check();return 0;}Test(args[0]=="--display-test",args.Contains("--1080p")?1920:1280,!args.Contains("--cpu"));return 0;}
    Application.EnableVisualStyles();
    Application.Run(new Home());
    return 0;

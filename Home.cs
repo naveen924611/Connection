@@ -13,7 +13,20 @@ using System.Collections.Generic;
 class Home:Form {
  const int Port=48628, Beacon=48629;
  static readonly Color Ink=Color.FromArgb(22,40,59), Accent=Color.FromArgb(0,106,95);
- Button host,receive,action,direct;
+ Button host,receive,action,direct,extra,record;
+ ComboBox side;
+ int placement;
+ volatile Meter telemetry;
+ readonly System.Windows.Forms.Timer report=new System.Windows.Forms.Timer{Interval=500};
+ void ToggleRecording(){
+  var m=telemetry;if(m==null)return;
+  try{m.ToggleLog();record.Text=m.Logging?"Stop CSV":"Record CSV";}
+  catch(Exception ex){status.Text=ex.Message;}
+ }
+ static void Extra(){
+  var thread=new Thread(delegate(){Application.Run(new Home());});
+  thread.SetApartmentState(ApartmentState.STA);thread.Start();
+ }
  CheckBox remember,accelerate;Button forget;Label code;ComboBox devices,quality;int target;bool captureGpu;Label hint,status,group;
  Process radio;
  volatile bool cancel;
@@ -38,7 +51,7 @@ class Home:Form {
   SuspendLayout();
   AutoScaleMode=AutoScaleMode.Dpi;AutoScaleDimensions=new SizeF(96,96);
   Font=new Font("Segoe UI",10);ForeColor=Ink;BackColor=Color.FromArgb(240,245,248);
-  Text="Connection  •  1.6";StartPosition=FormStartPosition.CenterScreen;FormBorderStyle=FormBorderStyle.Sizable;MaximizeBox=true;AutoScroll=true;ClientSize=new Size(532,513);
+  Text="Connection  •  1.7";StartPosition=FormStartPosition.CenterScreen;FormBorderStyle=FormBorderStyle.Sizable;MaximizeBox=true;AutoScroll=true;ClientSize=new Size(532,640);
   Caption("Connection",18,20,true);
   Caption("Offline display sharing    /    "+Environment.MachineName,65,10,false);
   host=Btn("Extend this PC",28,106,232,()=>SelectMode(true));
@@ -56,17 +69,27 @@ class Home:Form {
   quality=Add(new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList},28,237,476,32,"");
   quality.Items.AddRange(new object[]{"720p   /   Low CPU and bandwidth","1080p   /   Adaptive, GPU capture if supported","1080p   /   CPU capture only"});
   quality.SelectedIndex=Performance.Fast?1:0;
-  action=Btn("",28,280,476,Toggle);action.BackColor=Ink;action.ForeColor=Color.White;
-  status=Caption("",334,10,false);
-  direct=Btn("Start Wi-Fi Direct",28,394,230,()=>Group());
-  Btn("Join Wi-Fi network",270,394,234,()=>Process.Start("ms-availablenetworks:"));
-  group=Caption("Already on the same Wi-Fi? No extra setup needed.",450,10,false);
+  side=Add(new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList},28,274,476,32,"");
+  side.Items.AddRange(new object[]{"Position / Windows layout","Right of main screen","Left of main screen","Above main screen","Below main screen"});
+  side.SelectedIndex=0;
+  action=Btn("",28,316,476,Toggle);action.BackColor=Ink;action.ForeColor=Color.White;
+  status=Caption("",370,10,false);status.Height=86;status.Font=new Font("Consolas",10);
+  extra=Btn("+ Add screen",28,466,148,Extra);extra.Enabled=false;
+  record=Btn("Record CSV",187,466,148,ToggleRecording);record.Enabled=false;
+  Btn("Open logs",346,466,158,delegate{
+   try{System.IO.Directory.CreateDirectory(Meter.Folder);Process.Start("explorer.exe","\""+Meter.Folder+"\"");}catch(Exception e){status.Text=e.Message;}
+  });
+  report.Tick+=delegate{var m=telemetry;if(m!=null&&!cancel)status.Text=m.Text;};
+  FormClosed+=delegate{report.Dispose();};
+  direct=Btn("Start Wi-Fi Direct",28,524,230,()=>Group());
+  Btn("Join Wi-Fi network",270,524,234,()=>Process.Start("ms-availablenetworks:"));
+  group=Caption("Already on the same Wi-Fi? No extra setup needed.",580,10,false);
   MinimumSize=new Size(530,360);
   FormClosing+=delegate(object s,FormClosingEventArgs e){StopGroup();if(busy){e.Cancel=true;closing=true;Stop();}};
   Shown+=delegate{SelectMode(true);};
   foreach(var item in new Control[]{hint,devices,quality,code,action,status,group})item.Anchor=AnchorStyles.Top|AnchorStyles.Left|AnchorStyles.Right;
   ResumeLayout(true);
-  KeyPreview=true;KeyDown+=delegate(object s,KeyEventArgs e){if(e.Control&&e.KeyCode==Keys.Q)Close();};
+  KeyPreview=true;KeyDown+=delegate(object s,KeyEventArgs e){if(e.Control&&e.KeyCode==Keys.Q)Close();if(e.KeyCode==Keys.F9)ToggleRecording();};
  }
  void UI(Action f){try{BeginInvoke(f);}catch(InvalidOperationException){}}
  void StopGroup(){
@@ -87,13 +110,13 @@ class Home:Form {
   if(busy)return;
   hosting=h;host.BackColor=h?Accent:Color.White;host.ForeColor=h?Color.White:Ink;
   receive.BackColor=h?Color.White:Accent;receive.ForeColor=h?Ink:Color.White;
-  devices.Visible=accelerate.Visible=!h;code.Visible=false;quality.Visible=h;remember.Visible=forget.Visible=h;code.Text="";
+  devices.Visible=accelerate.Visible=!h;code.Visible=false;quality.Visible=side.Visible=h;remember.Visible=forget.Visible=h;code.Text="";
   hint.Text=h?"Approve new receivers here when they request access.":"Select a computer, then choose Connect.";
   action.Text=h?"Start sharing":"Find nearby computers";
   status.Text=h?"Only a paired receiver can view your extra desktop.":"Connect both computers to the same wireless network.";
   if(!h)Toggle();
  }
- void Stop(){cancel=true;App.stop=true;action.Enabled=false;status.Text="Stopping...";if(connection!=null)connection.Close();}
+ void Stop(){cancel=true;action.Enabled=false;status.Text="Stopping...";if(connection!=null)connection.Close();}
  volatile Peer selected;
  void Toggle(){
   if(busy){
@@ -101,7 +124,7 @@ class Home:Form {
    if(devices.SelectedItem==null){status.Text="No host yet. Start sharing on the other computer.";return;}
    accelerate.Visible=false;code.Visible=true;devices.Enabled=false;action.Text="Cancel";selected=(Peer)devices.SelectedItem;return;
   }
-  busy=true;cancel=App.stop=false;selected=null;devices.Items.Clear();seen.Clear();
+  busy=true;cancel=false;placement=side.SelectedIndex;side.Enabled=false;selected=null;devices.Items.Clear();seen.Clear();
   captureGpu=quality.SelectedIndex==1;target=quality.SelectedIndex==0?1280:1920;quality.Enabled=remember.Enabled=forget.Enabled=false;saveTrust=remember.Checked;
   host.Enabled=receive.Enabled=false;
   action.Text=hosting?"Stop sharing":"Connect";status.Text=hosting?"Waiting for a paired screen...":"Looking for hosts on Wi-Fi...";
@@ -137,10 +160,10 @@ class Home:Form {
   var a=u.Address.GetAddressBytes();var b=peer.GetAddressBytes();var m=u.IPv4Mask.GetAddressBytes();
   return b.Length==4&&!peer.Equals(u.Address)&&Enumerable.Range(0,4).All(i=>((a[i]^b[i])&m[i])==0);
  }
- static byte[] Hello(){return Encoding.UTF8.GetBytes("CONNECTION/6 "+Environment.MachineName);}
+ static byte[] Hello(){return Encoding.UTF8.GetBytes("CONNECTION/7 "+Environment.MachineName);}
  static string Decode(byte[] b){
   string s=Encoding.UTF8.GetString(b);
-  return b.Length<=128&&s.StartsWith("CONNECTION/6 ",StringComparison.Ordinal)&&s.Length>13&&s.Skip(13).All(c=>char.IsLetterOrDigit(c)||c=='-'||c=='_')?s.Substring(13):null;
+  return b.Length<=128&&s.StartsWith("CONNECTION/7 ",StringComparison.Ordinal)&&s.Length>13&&s.Skip(13).All(c=>char.IsLetterOrDigit(c)||c=='-'||c=='_')?s.Substring(13):null;
  }
  static void Advertise(UnicastIPAddressInformation u){
   using(var sock=new UdpClient(new IPEndPoint(u.Address,0))){
@@ -151,7 +174,11 @@ class Home:Form {
   }
  }
  TcpClient Wait(){
-  var listener=new TcpListener(IPAddress.Any,Port);listener.Start(3);
+  var listener=new TcpListener(IPAddress.Any,Port);
+  try{listener.Start(3);}catch(SocketException e){
+   if(e.SocketErrorCode==SocketError.AddressAlreadyInUse)throw new InvalidOperationException("Connect the waiting screen before starting the next one.");
+   throw;
+  }
   try{
    while(!cancel){
     var links=Interfaces().ToArray();int sent=0;
@@ -197,13 +224,21 @@ class Home:Form {
     if(cancel)return;
     if(hosting){
      UI(()=>{code.Text="";status.Text="Preparing the extended desktop...";});
-     using(var d=new MonitorLease()){var rect=App.Small(d.Start(),target);UI(()=>status.Text="Connected • Extended desktop active");App.StreamDesktop(link,rect,0,target,null,captureGpu,s=>UI(()=>{if(!cancel)status.Text=s;}));}
+     using(var d=new MonitorLease()){
+      Rectangle rect;
+      lock(App.LayoutLock){rect=App.Place(App.Small(d.Start(),target),placement);}
+      if(cancel)return;
+      telemetry=new Meter(c,false);
+      UI(()=>{status.Text="Measuring...";record.Enabled=extra.Enabled=true;report.Start();});
+      App.StreamDesktop(link,rect,0,target,null,captureGpu,telemetry,()=>cancel);
+     }
     }else Invoke((Action)delegate{if(!cancel)using(var v=new Viewer(link,c,accelerate.Checked)){Hide();try{v.ShowDialog();closing=v.Quit;result=v.Result;}finally{if(!closing)Show();}}});
    }
   }catch(Exception e){result=e is System.IO.EndOfStreamException?"Peer disconnected. Restart sharing to reconnect.":e.Message;}
   finally{
    if(connection!=null)connection.Close();connection=null;
-   UI(()=>{busy=false;host.Click-=CancelSearch;host.Text="Extend this PC";host.Enabled=receive.Enabled=devices.Enabled=quality.Enabled=remember.Enabled=forget.Enabled=action.Enabled=true;
+   telemetry=null;
+   UI(()=>{report.Stop();record.Enabled=extra.Enabled=false;record.Text="Record CSV";side.Enabled=true;busy=false;host.Click-=CancelSearch;host.Text="Extend this PC";host.Enabled=receive.Enabled=devices.Enabled=quality.Enabled=remember.Enabled=forget.Enabled=action.Enabled=true;
     SelectMode(true);status.Text=cancel?"Stopped.":result;if(closing)Close();});
   }
  }

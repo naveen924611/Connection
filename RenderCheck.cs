@@ -1,3 +1,4 @@
+using System.IO;
 using System.Net;
 using System.Net.Sockets;
 using System.Threading;
@@ -99,6 +100,29 @@ class RenderCheck {
    }finally{if(target!=null)target.Dispose();}
   }
  }
+ static void Metrics(){
+  var folder=Path.Combine(Path.GetTempPath(),"Connection-check-"+Guid.NewGuid().ToString("N"));
+  var viewer=new Meter(null,true);
+  var host=new Meter(null,false);
+  string path=null;
+  try{
+   viewer.ToggleLog(folder);
+   path=Directory.GetFiles(folder,"*.csv")[0];
+   for(int i=0;i<10;i++){
+    viewer.Data(8192,2);viewer.Painted(3);Thread.Sleep(100);
+   }
+   Assert(viewer.Tick("CPU"),"Sampling interval");
+   host.Feedback(viewer.Reply(1,17));
+   Assert(Math.Abs(viewer.StageA-2)<0.01&&Math.Abs(viewer.StageB-3)<0.01&&host.RemoteFps>0&&host.RemoteRam>0&&viewer.P95>=80,"Meter counters");
+   viewer.ToggleLog();
+   string[] rows=File.ReadAllLines(path);
+   Assert(rows.Length==2&&rows[0].Split(',').Length==rows[1].Split(',').Length,"CSV schema");
+   Console.WriteLine("Live counters, acknowledgement feedback and CSV checks passed.");
+  }finally{
+   if(path!=null)File.Delete(path);
+   if(Directory.Exists(folder))Directory.Delete(folder);
+  }
+ }
  static void Live(bool gpu=false){
   var listener=new TcpListener(IPAddress.Loopback,0);listener.Start();
   var key=Link.Random(16);
@@ -124,6 +148,7 @@ class RenderCheck {
    using(var v=new Viewer(link,client,gpu)){
     v.Opacity=0;v.Show();Application.DoEvents();v.WindowState=FormWindowState.Normal;v.ClientSize=new Size(960,540);
     if(gpu)Console.WriteLine("Accelerated viewer: "+v.Text);
+    Assert(v.HandleShortcut(Keys.F7)&&v.HandleShortcut(Keys.F7),"Overlay toggle failed");
     for(int i=0;i<5;i++){
      if(i==1)v.WindowState=FormWindowState.Minimized;
      if(i==2)v.WindowState=FormWindowState.Normal;
@@ -184,8 +209,8 @@ class RenderCheck {
   }
   Console.WriteLine("Window controls and 720p, 1080p, 4K, 1366x768, 4:3 fit passed.");
  }
- [STAThread] public static int Main(string[] args){if(args.Length>0){if(args[0]=="paint")PaintBench.Run();else Workload.Check();return 0;}
+ [STAThread] public static int Main(string[] args){if(args.Length>0){if(args[0]=="session"||args[0]=="dual")SessionCheck.Run(args[0]=="dual");else if(args[0]=="paint")PaintBench.Run();else Workload.Check();return 0;}
   int bad=0;foreach(int i in new[]{96,120,144,192,240})bad+=Dpi(i);
-  try{Motion(1280,720);Motion(1920,1080);CheckDirections();Controls();Live();Gpu();Live(true);}catch(Exception e){Console.WriteLine(e);return 1;}return bad==0?0:1;
+  try{Motion(1280,720);Motion(1920,1080);CheckDirections();Controls();Metrics();Live();Gpu();Live(true);}catch(Exception e){Console.WriteLine(e);return 1;}return bad==0?0:1;
  }
 }
