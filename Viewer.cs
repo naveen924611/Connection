@@ -42,7 +42,7 @@ class Viewer:Form {
   if(enabled&&IsHandleCreated)gpu=Presenter.Open(Handle);
   pace.Accelerated=gpu!=null;
   DoubleBuffered=gpu==null;
-  Text="Connection 1.7  /  "+(gpu==null?"CPU":"GPU")+help;
+  Text="Connection 1.8  /  "+(gpu==null?"CPU":"GPU")+help;
   Invalidate();
  }
  protected override void OnHandleDestroyed(EventArgs e){

@@ -16,8 +16,17 @@ static unsafe class Motion {
   if(sx<0||sy<0||sx+w>a.Width||sy+h>a.Height)return false;
   byte* p=(byte*)a.Scan0+a.Stride*sy+sx*4;
   byte* q=(byte*)b.Scan0+b.Stride*y+x*4;
-  for(int j=0;j<h;j++,p+=a.Stride,q+=b.Stride)
-   if(memcmp(p,q,(UIntPtr)(uint)(w*4))!=0)return false;
+  // Up to 65,000 short rows per pass at 1080p. Keep the common
+  // 32-pixel span in managed code instead of crossing into CRT per row.
+  int strideA=a.Stride,strideB=b.Stride;
+  for(int j=0;j<h;j++,p+=strideA,q+=strideB){
+   int k=0;
+   for(;k+8<=w;k+=8){
+    long* l=(long*)(p+4*k);long* r=(long*)(q+4*k);
+    if(((l[0]^r[0])|(l[1]^r[1])|(l[2]^r[2])|(l[3]^r[3]))!=0)return false;
+   }
+   for(;k<w;k++)if(((int*)p)[k]!=((int*)q)[k])return false;
+  }
   return true;
  }
  // Sparse features estimate vertical motion. A wrong prediction only
@@ -46,12 +55,54 @@ static unsafe class Motion {
   }
   return votes>=2?best:0;
  }
+ // Cursor and compositor timestamps can differ by a refresh. Find a
+ // nearby displacement using a few changed, textured spans. A prediction
+ // never authorizes reuse by itself; Equal still checks every source tile.
+ static Point Refine(BitmapData a,BitmapData b,Rectangle damage,int dx,int dy){
+  const int radius=12,diameter=radius*2+1;
+  int* votes=stackalloc int[diameter*diameter];
+  for(int i=0;i<diameter*diameter;i++)votes[i]=0;
+  int tries=0;
+  for(int y=damage.Top+7;y<damage.Bottom-4;y+=23){
+   for(int x=damage.Left+3+y%31;x<damage.Right-8;x+=53){
+    byte* cur=(byte*)b.Scan0+y*b.Stride+x*4;
+    byte* old=(byte*)a.Scan0+y*a.Stride+x*4;
+    if(*(long*)cur==*(long*)old||*(long*)cur==*(long*)(cur+8))continue;
+    int found=-1;
+    for(int v=Math.Max(-radius,y-dy-a.Height+5);v<=Math.Min(radius,y-dy)&&found!=-2;v++){
+     int min=Math.Max(-radius,x-dx-a.Width+8),max=Math.Min(radius,x-dx);
+     for(int u=min;u<=max;u++){
+      byte* p=old-(dy+v)*a.Stride-(dx+u)*4;
+      if(*(long*)p!=*(long*)cur||*(long*)(p+8)!=*(long*)(cur+8)||
+         *(long*)(p+16)!=*(long*)(cur+16)||*(long*)(p+24)!=*(long*)(cur+24)||
+         *(long*)(p+4*a.Stride)!=*(long*)(cur+4*b.Stride))continue;
+      if(found>=0){found=-2;break;}
+      found=(v+radius)*diameter+u+radius;
+     }
+    }
+    if(found>=0&&++votes[found]>=3)return new Point(dx+found%diameter-radius,dy+found/diameter-radius);
+    if(++tries==20)return new Point(dx,dy);
+   }
+  }
+  return new Point(dx,dy);
+ }
  static void Merge(List<Rectangle> patches,Rectangle rect){
   for(int i=patches.Count-1;i>=0;i--){
    var p=patches[i];
    if(p.Bottom==rect.Top&&p.X==rect.X&&p.Width==rect.Width){p.Height+=rect.Height;patches[i]=p;return;}
   }
   patches.Add(rect);
+ }
+ // A scroll usually ends between two tile boundaries. Retain the exact
+ // matching rows at either end instead of retransmitting the entire band.
+ // Vertical moves only, so neighbouring columns have independent sources.
+ static Rectangle TrimScroll(BitmapData a,BitmapData b,Rectangle run,int dy,List<Rectangle> moves){
+  int top=run.Top,bottom=run.Bottom;
+  while(top<bottom&&Equal(a,b,run.X,top,run.Width,1,0,dy))top++;
+  while(top<bottom&&Equal(a,b,run.X,bottom-1,run.Width,1,0,dy))bottom--;
+  if(top>run.Top)moves.Add(new Rectangle(run.X,run.Top,run.Width,top-run.Top));
+  if(bottom<run.Bottom)moves.Add(new Rectangle(run.X,bottom,run.Width,run.Bottom-bottom));
+  return new Rectangle(run.X,top,run.Width,bottom-top);
  }
  public static byte[] Encode(Bitmap last,Bitmap now,Point previous,Point cursor,Rectangle damage=default(Rectangle),Point delta=default(Point)){
   var all=new Rectangle(Point.Empty,now.Size);
@@ -63,9 +114,14 @@ static unsafe class Motion {
   int dx=0,dy=0,area=0;
   try{
    if(!delta.IsEmpty){dx=delta.X;dy=delta.Y;}
-   else if(cursor.X>=0&&previous.X>=0&&cursor!=previous){
-    dx=cursor.X-previous.X;dy=cursor.Y-previous.Y;
-   }else dy=Scroll(a,b);
+   else{
+    bool moved=cursor.X>=0&&previous.X>=0&&cursor!=previous;
+    if(moved){dx=cursor.X-previous.X;dy=cursor.Y-previous.Y;}
+    else dy=Scroll(a,b);
+    if((moved||dy==0)&&damage.Width*damage.Height>=65536){
+     var hint=Refine(a,b,damage,dx,dy);dx=hint.X;dy=hint.Y;
+    }
+   }
    for(int y=damage.Top/Step*Step;y<damage.Bottom;y+=Step){
     int h=Math.Min(Step,all.Height-y),start=0,kind=0;
     for(int x=damage.Left/Step*Step;;x+=Step){
@@ -75,7 +131,10 @@ static unsafe class Motion {
      if(next!=kind){
       var run=new Rectangle(start,y,Math.Min(x,all.Width)-start,h);
       if(kind==1)moves.Add(run);
-      if(kind==2){Merge(patches,run);area+=run.Width*h;}
+      if(kind==2){
+       if(dx==0&&dy!=0&&run.Width>=128)run=TrimScroll(a,b,run,dy,moves);
+       if(run.Height>0){Merge(patches,run);area+=run.Width*run.Height;}
+      }
       kind=next;start=x;
      }
      if(w<=0)break;

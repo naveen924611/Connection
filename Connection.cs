@@ -11,7 +11,7 @@ using System.Threading;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using Microsoft.Win32.SafeHandles;
-[assembly:System.Reflection.AssemblyVersion("1.7.0.0")]
+[assembly:System.Reflection.AssemblyVersion("1.8.0.0")]
 [assembly:System.Reflection.AssemblyProduct("Connection")]
 
 class MonitorLease:IDisposable {
@@ -70,6 +70,7 @@ class MonitorLease:IDisposable {
 }
 class Link {
  BinaryReader r; BinaryWriter w; byte[] enc,mac; long sent,received; byte role;
+ public bool HasReply {get{var s=r.BaseStream as NetworkStream;return s!=null&&s.DataAvailable;}}
  public static byte[] Random(int n){var b=new byte[n];using(var rng=RandomNumberGenerator.Create())rng.GetBytes(b);return b;}
  public Link(Stream stream,byte[] key,bool host){
   r=new BinaryReader(stream);w=new BinaryWriter(stream);role=(byte)(host?1:2);
@@ -103,6 +104,46 @@ class Link {
    aes.Key=enc;aes.IV=m.Skip(9).Take(16).ToArray();
    using(var cipher=aes.CreateDecryptor())return cipher.TransformFinalBlock(m,25,n-25);
   }
+ }
+}
+
+// Ordered deltas cannot be discarded. Permit one more small update while
+// its predecessor travels, but wait BEFORE capturing again when full.
+// This keeps a congested connection from building a queue of stale images.
+sealed class FrameWindow {
+ readonly Link link;
+ readonly Performance pace;
+ readonly Meter meter;
+ readonly int capacity;
+ readonly Stopwatch age=new Stopwatch();
+ int pending;
+ bool large;
+ public bool Paused {get;private set;}
+ public bool Refresh {get;private set;}
+ public FrameWindow(Link link,Performance pace,Meter meter,int capacity=2){
+  if(capacity!=1&&capacity!=2)throw new ArgumentOutOfRangeException("capacity");
+  this.link=link;this.pace=pace;this.meter=meter;this.capacity=capacity;
+ }
+ void Read(){
+  var a=link.Receive();
+  if(a.Length<1||(a.Length>2&&a.Length!=7)||a[0]<1||a[0]>3)throw new IOException("Invalid display acknowledgement");
+  if(a.Length>=2)pace.Feedback(a[1]);
+  if(meter!=null)meter.Feedback(a);
+  pending--;
+  Paused=a[0]==3;
+  if(a[0]!=1)Refresh=true;
+ }
+ public void BeforeCapture(){
+  while(pending>0&&(pending>=capacity||large||Paused||age.ElapsedMilliseconds>=80||link.HasReply))Read();
+ }
+ public void Drain(){while(pending>0)Read();}
+ public void Send(byte[] packet,bool full=false){
+  if(pending>=capacity)throw new InvalidOperationException("Display queue full");
+  age.Restart();
+  link.Send(packet);
+  pending++;
+  large=packet.Length>=65536;
+  if(full)Refresh=false;
  }
 }
 
@@ -162,6 +203,19 @@ class Frames {
    }
    return ms.ToArray();
   }
+ }
+ // Sender-only inspection of packets produced by Pack. A negative patch
+ // length denotes a lossless XPRESS block with a four-byte size field.
+ internal static bool NeedsRefresh(byte[] packet){
+  int count=BitConverter.ToInt32(packet,16);
+  if(count<0)return true;
+  int at=20;
+  for(int i=0;i<count;i++){
+   int n=BitConverter.ToInt32(packet,at+8);
+   if(n>=0)return true;
+   at+=16-n;
+  }
+  return false;
  }
  public static Point Apply(ref Bitmap canvas,byte[] bytes){
   Rectangle ignored;return Apply(ref canvas,bytes,out ignored);
@@ -265,23 +319,29 @@ class App {
    Bitmap last=null,current=a;
    Point previous=new Point(-1,-1);
    var idle=Stopwatch.StartNew();var refresh=Stopwatch.StartNew();
-   bool pending=false,paused=false,partial=false,force=false;
+   var window=new FrameWindow(link,pace,meter);
+   bool partial=false,force=false;
    int delay=pace.Local;
    for(int i=0;(cancelled==null||!cancelled())&&(limit==0||i<limit);i++){
     var t=Stopwatch.StartNew();
-    if(!MonitorLease.Screens().Contains(rect)||Device(rect)!=dev)throw new IOException("Display layout changed. Reconnect.");
-    if(paused){
-     link.Send(Frames.Pack(current,new Rectangle[0],previous));
-     paused=Ack(link,pace,meter)==3;force=true;
-     if(paused){if(meter!=null)meter.Tick("Paused");Thread.Sleep(300);continue;}
+    window.BeforeCapture();
+    ackTime+=t.Elapsed.TotalMilliseconds;
+    if(window.Paused){
+     window.Send(Frames.Pack(current,new Rectangle[0],previous));
+     window.Drain();
+     if(window.Paused){if(meter!=null)meter.Tick("Paused");Thread.Sleep(100);continue;}
     }
+    if(window.Refresh)force=true;
+    t.Restart();
+    if(!MonitorLease.Screens().Contains(rect)||Device(rect)!=dev)throw new IOException("Display changed");
     if(animate!=null)animate(i);
     var step=Stopwatch.StartNew();
     bool restart=session.Retry();
     var hardware=session.Device;
     dxgi=hardware!=null;
     if(restart)force=true;
-    int fresh=dxgi?hardware.Read(current,restart?null:last,idle.ElapsedMilliseconds>180?25u:14u):-1;
+    bool pointing=rect.Contains(Cursor.Position);
+    int fresh=dxgi?hardware.Read(current,restart?null:last,pointing?8u:idle.ElapsedMilliseconds>180?20u:14u):-1;
     if(fresh<0){
      if(dxgi){session.Lost();dxgi=false;force=true;Console.WriteLine("Using CPU fallback");}
      (current==a?ca:cb).Grab(rect);
@@ -291,37 +351,25 @@ class App {
     double captureMs=step.Elapsed.TotalMilliseconds;capture+=captureMs;step.Restart();
     Point mouse=Cursor.Position;
     var p=rect.Contains(mouse)?new Point((int)((mouse.X-rect.X)*scale),(int)((mouse.Y-rect.Y)*scale)):new Point(-1,-1);
-    // Avoid sending a large periodic keyframe in the middle of a drag.
+    // A clock or caret should not trigger a full-screen JPEG every five
+    // seconds. Only moves and lossy patches can propagate JPEG error.
     bool full=last==null||force||(partial&&refresh.ElapsedMilliseconds>=5000&&
      (idle.ElapsedMilliseconds>=200||refresh.ElapsedMilliseconds>=30000));
     byte[] packet=!full&&fresh==0?Frames.Pack(captured,new Rectangle[0],p):Motion.Encode(full?null:last,captured,previous,p,dxgi?hardware.Damage:Rectangle.Empty,dxgi?hardware.Delta:Point.Empty);
-    double encodeMs=step.Elapsed.TotalMilliseconds;encode+=encodeMs;step.Restart();
-    // Prepare the next change while the receiver processes the prior one.
-    // Never transmit a second delta until the first has been acknowledged.
-    if(pending){
-     int ack=Ack(link,pace,meter);pending=false;
-     if(ack==3){
-      // DXGI damage is relative to this acquisition even when the peer
-      // pauses. Preserve that baseline for the full refresh on restore.
-      if(fresh!=0){last=current;current=current==a?b:a;}
-      paused=true;Thread.Sleep(200);continue;
-     }
-     if(ack==2&&!full){packet=Motion.Encode(null,captured,previous,p);full=true;}
-    }
-    ackTime+=step.Elapsed.TotalMilliseconds;
+    double encodeMs=step.Elapsed.TotalMilliseconds;encode+=encodeMs;
     force=false;
     bool pixels=BitConverter.ToInt32(packet,16)!=0;
     if(pixels||p!=previous||idle.ElapsedMilliseconds>=750){
      if(!MonitorLease.Screens().Contains(rect)||Device(rect)!=dev)throw new IOException("Display changed");
      if(meter!=null){meter.Data(packet.Length,captureMs,encodeMs);if(pixels)meter.Frame();}
-     wire+=packet.Length;link.Send(packet);pending=true;previous=p;idle.Restart();
+     wire+=packet.Length;window.Send(packet,full);previous=p;idle.Restart();
      if(full){partial=false;refresh.Restart();}
-     else if(pixels)partial=true;
+     else if(pixels&&!partial)partial=Frames.NeedsRefresh(packet);
      // DXGI spends part of capture waiting on the monitor. Do not
      // charge that wait against the available work budget a second time.
      double busy=t.Elapsed.TotalMilliseconds-(dxgi?Math.Min(14,Math.Max(0,captureMs-3)):0);
      delay=pace.Interval(busy);
-    }else if(!dxgi&&idle.ElapsedMilliseconds>220)delay=Math.Min(80,delay+8);
+    }else if(!dxgi&&idle.ElapsedMilliseconds>220)delay=Math.Max(pace.Local,Math.Min(pointing?33:65,delay+8));
     if(fresh!=0){last=current;current=current==a?b:a;}
     loop+=t.Elapsed.TotalMilliseconds;
     if(meter!=null)meter.Tick(height+"p "+(dxgi?"GPU":"CPU"));
@@ -330,15 +378,9 @@ class App {
     int lead=dxgi&&delay<=17?6:0;
     pacer.Wait(delay-lead-t.Elapsed.TotalMilliseconds);
    }
-   if(pending&&(cancelled==null||!cancelled()))Ack(link,pace,meter);
+   if(cancelled==null||!cancelled())window.Drain();
    if(limit>0)Console.WriteLine("Capture {0:F2} encode {1:F2} ACK {2:F2} total work {3:F2} ms/frame. Payload {4} bytes. Target {5}ms",capture/limit,encode/limit,ackTime/limit,loop/limit,wire,pace.Local);
   }
- }
- static int Ack(Link link,Performance pace,Meter meter){
-  var a=link.Receive();if(a.Length<1||(a.Length>2&&a.Length!=7)||a[0]<1||a[0]>3)throw new IOException("Invalid display acknowledgement");
-  if(a.Length>=2)pace.Feedback(a[1]);
-  if(meter!=null)meter.Feedback(a);
-  return a[0];
  }
  static void LayoutTest(){
   var initial=MonitorLease.Screens();

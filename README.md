@@ -1,4 +1,4 @@
-# Connection 1.7 | Offline Windows x64 GUI
+# Connection 1.8 | Offline Windows x64 GUI
 
 [Download Connection.exe for Windows x64](https://github.com/naveen924611/Connection/raw/refs/heads/main/release/Connection.exe) or browse [version tags](https://github.com/naveen924611/Connection/tags). Copy the same EXE to both PCs. Quit the old version with Ctrl+Q before starting the update.
 
@@ -12,7 +12,7 @@ Use Windows 10/11 x64 with .NET Framework 4.8. The host requires an installed, w
 ## Start sharing
 
 1. Host: Extend this PC > choose 1080p Adaptive for the TV > Start sharing. Choose 720p for lower resource use. For CPU-only, select 720p or 1080p CPU capture and uncheck Use GPU for display on the receiver. Windows may still use integrated graphics internally. While waiting, the host broadcasts its Windows name once per second on eligible private IPv4 Wi-Fi and Ethernet adapters. The key stays off the discovery channel.
-2. Receiver: Use as second screen > select the discovered name > Connect. Compare the six digits on both screens and click Accept on the host only if they match. No number needs to be typed. The host remembers approved receivers by default. Uncheck Remember approved devices before sharing for one-time approval of new devices. Forget all devices clears saved approvals. A trusted receiver can reconnect while sharing is active. Both PCs need this version. The device signing key is protected by Windows under the current user profile.
+2. Receiver: Use as second screen > select the discovered name > Connect. Compare the six digits on both screens and click Accept on the host only if they match. No number needs to be typed. The host remembers approved receivers by default. Uncheck Remember approved devices before sharing for one-time approval of new devices. Forget all devices clears saved approvals. A trusted receiver can reconnect while sharing is active. A 1.8 host can also use a 1.7 viewer. The device signing key is protected by Windows under the current user profile.
 3. Move a window with Win+Shift+Right. Use the host keyboard and mouse. Use Stop sharing on the host to disconnect.
 4. If no host appears, check both laptops share a wireless subnet and broadcasts are allowed. Allow the app only on trusted networks (receiver inbound UDP 48629, host inbound TCP 48628). Do not disable the firewall or forward ports.
 
@@ -46,7 +46,7 @@ The receiver starts maximized with a normal title bar. Restore to resize or move
 - Esc in windowed mode, X or Alt+F4 disconnects and returns to the main window.
 - Ctrl+Q quits the app on this PC. The receiver uses its own keyboard for these shortcuts.
 
-If an older version is open, Esc in its viewer disconnects. Close the Connection main window on both PCs and start the new executables. Only version 1.7 peers appear in the new discovery list. Existing saved trust still works.
+If an older version is open, Esc in its viewer disconnects. Close the Connection main window on both PCs and start the new executables. Versions 1.7 and 1.8 use the same discovery and display protocol. Update the host first. Existing saved trust still works.
 
 ## Limits and diagnostics
 
@@ -54,7 +54,7 @@ The app requests a 720p or 1080p extra display and can switch Windows to Extend.
 
 Connection.exe --test checks encrypted loopback and edge tiles. Connection.exe --display-test briefly attaches a virtual display, renders a colored window, verifies the decoded color over loopback and releases the display. Use only on the host.
 
-The host shows capture mode, updates sent per second and approximate image payload Mbps. When the desktop is static, low update counts are expected. The numbers do not measure TV refresh. Resource limits use logical processors, physical memory, load on both computers and elapsed processing time. One frame may be in flight while another is being prepared. Every reused 32-pixel motion tile is compared to its previous source. Windows XPRESS compresses repetitive pixels losslessly. PNG and JPEG handle other patches. Detailed photos and full-motion video may lose detail. The viewer updates only the affected GPU texture region and can decode while the GPU presents. Full images handle large changes and periodic resynchronization.
+The host shows capture mode, updates sent per second and approximate image payload Mbps. When the desktop is static, low update counts are expected. The numbers do not measure TV refresh. Resource limits use logical processors, physical memory, load on both computers and elapsed processing time. The host allows up to two outstanding updates and waits for feedback before the next capture after a 64 KiB or larger message. Every reused region is compared to its previous source. Windows XPRESS compresses repetitive pixels losslessly. PNG and JPEG handle other patches. Detailed photos and full-motion video may lose detail. The viewer updates only the affected GPU texture region and can decode while the GPU presents. Full images handle large changes and periodic resynchronization.
 
 Run `check.ps1 perf` for the local 1080p text benchmark comparing tile-only and motion modes. It excludes capture, network and presentation. Run `check.ps1 paint` to compare CPU scaling paths and full versus partial GPU uploads on this machine. Connection.exe --display-test --1080p runs a moving-window test over loopback. Add --cpu to disable GPU capture. The app is a GUI executable, so redirect stdout and stderr to inspect the results.
 
@@ -63,6 +63,20 @@ Run `check.ps1 perf` for the local 1080p text benchmark comparing tile-only and 
 From PowerShell in the repository root, run `.\build.ps1` to build `release\Connection.exe` with the Windows .NET Framework compiler. Run `.\check.ps1` for pixel, motion, window, GPU and encrypted loopback checks. For a host release also run the virtual display tests in both capture modes. The app stays offline during use.
 
 For a new version, update the assembly and UI versions, increment the discovery protocol if compatibility changes, then build and commit the reviewed source and release EXE together. Run `.\publish.ps1` from a clean main branch to retest, tag the committed version, push main and the tag together and verify the remote hashes. It uses local Git authentication. Existing version tags are never replaced.
+
+## 1.8 latency changes and local tests
+
+The host now checks nearby motion when the pointer and window move by different amounts. Vertical scrolling reuses matching rows inside a tile. Small lossless changes no longer schedule a full refresh by themselves. GPU capture restores only the previous changed area when alternating buffers.
+
+Run `.\check.ps1 quick` for the 1080p text benchmark. In consecutive runs with the same workload on this laptop, the following results excluded capture, transmission and presentation. The pointer jitter test offsets the cursor estimate by up to three horizontal and two vertical pixels.
+
+| Test | 1.7 median encode + decode | 1.8 median encode + decode | 1.7 mean payload | 1.8 mean payload |
+| --- | ---: | ---: | ---: | ---: |
+| Scroll | 9.78 ms | 9.69 ms | 15,253 B | 8,807 B |
+| Drag | 9.05 ms | 7.42 ms | 614 B | 614 B |
+| Drag with pointer jitter | 36.37 ms | 10.53 ms | 273,202 B | 614 B |
+
+The encrypted loopback check also compares limits of one and two outstanding messages at a simulated 24 ms reply delay. One run delivered 32.1 and 52.2 ordered messages/s respectively. This isolates feedback timing using small test messages. Actual TV latency, Wi-Fi throughput and frame rates during sustained motion need a two-PC test.
 
 ## 1.7 test results
 

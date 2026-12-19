@@ -61,6 +61,8 @@ class RenderCheck {
   }
  }
  static void CheckDirections(){
+  CheckBuffers();
+  CheckScroll();
   var fmt=PixelFormat.Format32bppRgb;
   using(var a=new Bitmap(509,303,fmt))using(var b=new Bitmap(509,303,fmt)){
    Bitmap last=null,next=a,target=null;
@@ -93,12 +95,50 @@ class RenderCheck {
     var packet=Frames.Pack(last,new[]{edge},Point.Empty);
     if(BitConverter.ToInt32(packet,28)<0)lossless++;
     Assert(lossless==1&&reused>50,"Expected lossless patches and motion");
+    Assert(!Frames.NeedsRefresh(Frames.Pack(last,new[]{edge,new Rectangle(0,0,32,32)},Point.Empty)),"Lossless refresh");
     Array.Resize(ref packet,packet.Length-1);
     try{Frames.Apply(ref target,packet);throw new Exception("Accepted truncated patch");}
     catch(System.IO.IOException){}
     Console.WriteLine("96 mixed direction frames, edge and truncation checks passed.");
    }finally{if(target!=null)target.Dispose();}
   }
+ }
+ static void CheckBuffers(){
+  using(var a=new CaptureBuffer(513,303))using(var b=new CaptureBuffer(513,303))
+  using(var expected=new Bitmap(513,303,PixelFormat.Format32bppRgb)){
+   var all=new Rectangle(0,0,513,303);
+   var prior=all;Bitmap last=null,next=a.Image;
+   foreach(var rect in new[]{all,new Rectangle(50,45,70,31),new Rectangle(416,267,97,36),
+                            new Rectangle(386,244,127,59),new Rectangle(0,10,513,16),new Rectangle(4,12,79,12)}){
+    Assert(Duplication.Restore(next,last,prior,rect),"Region restore failed");
+    using(var brush=new SolidBrush(Color.FromArgb(rect.X%256,rect.Y%256,rect.Width%256))){
+     using(var g=Graphics.FromImage(next))g.FillRectangle(brush,rect);
+     using(var g=Graphics.FromImage(expected))g.FillRectangle(brush,rect);
+    }
+    Assert(Frames.Diff(expected,next).Length==0,"Stale capture buffer after "+rect);
+    prior=rect;last=next;next=next==a.Image?b.Image:a.Image;
+   }
+  }
+ }
+ static void CheckScroll(){
+  using(var a=new Bitmap(387,225,PixelFormat.Format32bppRgb))
+  using(var b=new Bitmap(387,225,PixelFormat.Format32bppRgb)){
+   foreach(int dy in new[]{1,-1,17,-17,33,-33}){
+    using(var g=Graphics.FromImage(a)){
+     g.Clear(Color.White);
+     for(int y=0;y<a.Height;y+=7)g.FillRectangle(Brushes.Navy,0,y,a.Width,1);
+    }
+    using(var g=Graphics.FromImage(b)){g.Clear(Color.Orange);g.DrawImageUnscaled(a,0,dy);}
+    var packet=global::Motion.Encode(a,b,Point.Empty,Point.Empty,Rectangle.Empty,new Point(0,dy));
+    Assert(BitConverter.ToInt32(packet,16)<0&&Frames.NeedsRefresh(packet),"Missing scroll copy "+dy);
+    Bitmap target=a.Clone(new Rectangle(Point.Empty,a.Size),a.PixelFormat);
+    try{
+     Frames.Apply(ref target,packet);
+     Assert(Frames.Diff(target,b).Length==0,"Scroll edge mismatch "+dy);
+    }finally{target.Dispose();}
+   }
+  }
+  Console.WriteLine("Alternating capture buffers and exact bidirectional scroll edges passed.");
  }
  static void Metrics(){
   var folder=Path.Combine(Path.GetTempPath(),"Connection-check-"+Guid.NewGuid().ToString("N"));
@@ -122,6 +162,72 @@ class RenderCheck {
    if(path!=null)File.Delete(path);
    if(Directory.Exists(folder))Directory.Delete(folder);
   }
+ }
+ // Delay replies on a separate thread so the simulated transit time
+ // does not stop the receiver decoding the next update.
+ static void FeedbackTest(int capacity){
+  const int count=50,delay=24;
+  var listener=new TcpListener(IPAddress.Loopback,0);listener.Start();
+  var endpoint=(IPEndPoint)listener.LocalEndpoint;
+  var key=Link.Random(16);
+  Exception error=null;
+  var peer=new Thread(delegate(){
+   try{
+    using(var socket=new TcpClient()){
+     socket.Connect(endpoint);socket.NoDelay=true;socket.ReceiveTimeout=5000;
+     var client=new Link(socket.GetStream(),key,false);
+     using(var times=new System.Collections.Concurrent.BlockingCollection<long>()){
+      var reply=new Thread(delegate(){
+       try{
+        using(var timer=new Pacer()){
+         int seq=0;
+         foreach(long start in times.GetConsumingEnumerable()){
+          timer.Wait(delay-(Stopwatch.GetTimestamp()-start)*1000.0/Stopwatch.Frequency);
+          byte status=(byte)(seq==count?3:seq==count+1?2:1);
+          client.Send(new byte[]{status,17});seq++;
+         }
+        }
+       }catch(Exception e){error=e;}
+      });
+      reply.IsBackground=true;reply.Start();
+      try{
+       for(int i=0;i<count+3;i++){
+        var data=client.Receive();
+        Assert(BitConverter.ToInt32(data,0)==i,"Out of order update");
+        times.Add(Stopwatch.GetTimestamp());
+       }
+      }finally{times.CompleteAdding();Assert(reply.Join(5000),"Reply thread stalled");}
+     }
+    }
+   }catch(Exception e){error=e;}
+  });
+  peer.IsBackground=true;peer.Start();
+  try{
+   if(!listener.Server.Poll(5000000,SelectMode.SelectRead))throw new IOException("Loopback unavailable",error);
+   using(var socket=listener.AcceptTcpClient())using(var timer=new Pacer()){
+    socket.NoDelay=true;socket.ReceiveTimeout=5000;
+    var host=new Link(socket.GetStream(),key,true);
+    var queue=new FrameWindow(host,new Performance(),null,capacity);
+    var clock=Stopwatch.StartNew();
+    for(int i=0;i<count;i++){
+     queue.BeforeCapture();
+     double start=clock.Elapsed.TotalMilliseconds;
+     queue.Send(BitConverter.GetBytes(i));
+     timer.Wait(1000.0/60-(clock.Elapsed.TotalMilliseconds-start));
+    }
+    queue.Drain();
+    Console.WriteLine("{0} outstanding, {1} ms simulated feedback delay: {2:F1} ordered updates/s",capacity,delay,count/clock.Elapsed.TotalSeconds);
+    var large=new byte[65536];BitConverter.GetBytes(count).CopyTo(large,0);
+    queue.Send(large);queue.BeforeCapture();
+    Assert(queue.Paused,"Large update must wait for feedback");
+    queue.Send(BitConverter.GetBytes(count+1));queue.Drain();
+    Assert(!queue.Paused&&queue.Refresh,"Restore needs full image");
+    queue.Send(BitConverter.GetBytes(count+2),true);queue.Drain();
+    Assert(!queue.Refresh,"Refresh flag never reset");
+   }
+   Assert(peer.Join(5000),"Peer stalled");
+   if(error!=null)throw error;
+  }finally{listener.Stop();}
  }
  static void Live(bool gpu=false){
   var listener=new TcpListener(IPAddress.Loopback,0);listener.Start();
@@ -209,8 +315,8 @@ class RenderCheck {
   }
   Console.WriteLine("Window controls and 720p, 1080p, 4K, 1366x768, 4:3 fit passed.");
  }
- [STAThread] public static int Main(string[] args){if(args.Length>0){if(args[0]=="session"||args[0]=="dual")SessionCheck.Run(args[0]=="dual");else if(args[0]=="paint")PaintBench.Run();else Workload.Check();return 0;}
+ [STAThread] public static int Main(string[] args){if(args.Length>0){if(args[0]=="session"||args[0]=="dual")SessionCheck.Run(args[0]=="dual");else if(args[0]=="paint")PaintBench.Run();else Workload.Check(args[0]=="quick");return 0;}
   int bad=0;foreach(int i in new[]{96,120,144,192,240})bad+=Dpi(i);
-  try{Motion(1280,720);Motion(1920,1080);CheckDirections();Controls();Metrics();Live();Gpu();Live(true);}catch(Exception e){Console.WriteLine(e);return 1;}return bad==0?0:1;
+  try{Motion(1280,720);Motion(1920,1080);CheckDirections();Controls();Metrics();FeedbackTest(1);FeedbackTest(2);Live();Gpu();Live(true);}catch(Exception e){Console.WriteLine(e);return 1;}return bad==0?0:1;
  }
 }

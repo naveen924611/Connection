@@ -36,6 +36,7 @@ sealed class Duplication:IDisposable {
  CopyRegion region;
  readonly int[] rectangles=new int[4096];
  public Rectangle Damage {get;private set;}
+ Bitmap recent,older;
  public Point Delta {get;private set;}
  unsafe bool ReadRects(Metadata get,int stride,Rectangle bounds,ref Rectangle damage){
   int length;int largest=0;
@@ -129,8 +130,28 @@ sealed class Duplication:IDisposable {
   }
   return -1;
  }
+ internal static bool Restore(Bitmap dst,Bitmap previous,Rectangle restore,Rectangle damage){
+  if(damage.Size==dst.Size||damage.Contains(restore))return true;
+  var prev=previous.LockBits(restore,ImageLockMode.ReadOnly,previous.PixelFormat);
+  try{
+   var next=dst.LockBits(restore,ImageLockMode.WriteOnly,dst.PixelFormat);
+   try{
+    int bytes=restore.Width*4;
+    if(prev.Stride<bytes||next.Stride<bytes)return false;
+    if(prev.Stride==bytes&&next.Stride==bytes)
+     Copy(next.Scan0,prev.Scan0,(UIntPtr)(uint)(restore.Height*bytes));
+    else for(int row=0;row<restore.Height;row++)
+     Copy(IntPtr.Add(next.Scan0,row*next.Stride),IntPtr.Add(prev.Scan0,row*prev.Stride),(UIntPtr)(uint)bytes);
+    return true;
+   }finally{dst.UnlockBits(next);}
+  }finally{previous.UnlockBits(prev);}
+ }
  int Next(Bitmap dst,Bitmap previous,uint timeout){
   bool first=previous==null;
+  // In the two-buffer rotation the old destination is just one update
+  // behind previous. Reconcile that region only. A new pair or session
+  // always starts from a complete image.
+  var restore=previous==recent&&dst==older?Damage:new Rectangle(Point.Empty,dst.Size);
   Info info;IntPtr resource;int result=acquire(session,first?500u:timeout,out info,out resource);
   if(result==unchecked((int)0x887a0027)&&!first)return 0;
   if(result<0)return -1;
@@ -150,17 +171,7 @@ sealed class Duplication:IDisposable {
   }finally{Release(ref texture);Release(ref resource);releaseFrame(session);}
   // The destination alternates between two buffers. Restore its baseline
   // while the GPU transfers the new region into staging memory.
-  if(Damage.Size!=dst.Size){
-   var all=new Rectangle(Point.Empty,dst.Size);
-   var prev=previous.LockBits(all,ImageLockMode.ReadOnly,previous.PixelFormat);
-   try{
-    var next=dst.LockBits(all,ImageLockMode.WriteOnly,dst.PixelFormat);
-    try{
-     if(prev.Stride!=dst.Width*4||next.Stride!=prev.Stride)return -1;
-     Copy(next.Scan0,prev.Scan0,(UIntPtr)(uint)(dst.Height*prev.Stride));
-    }finally{dst.UnlockBits(next);}
-   }finally{previous.UnlockBits(prev);}
-  }
+  if(!Restore(dst,previous,restore,Damage))return -1;
   Mapped view;
   if(map(context,staging,0,1,0,out view)<0)return -1;
   try{
@@ -172,6 +183,7 @@ sealed class Duplication:IDisposable {
     else for(int y=0;y<Damage.Height;y++)Copy(IntPtr.Add(data.Scan0,y*data.Stride),IntPtr.Add(view.data,y*view.pitch),(UIntPtr)(uint)bytes);
    }finally{dst.UnlockBits(data);}
   }finally{unmap(context,staging,0);}
+  older=previous;recent=dst;
   return 1;
  }
  public void Dispose(){Release(ref staging);Release(ref session);Release(ref context);Release(ref device);}

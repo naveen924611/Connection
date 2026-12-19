@@ -51,7 +51,7 @@ class Home:Form {
   SuspendLayout();
   AutoScaleMode=AutoScaleMode.Dpi;AutoScaleDimensions=new SizeF(96,96);
   Font=new Font("Segoe UI",10);ForeColor=Ink;BackColor=Color.FromArgb(240,245,248);
-  Text="Connection  •  1.7";StartPosition=FormStartPosition.CenterScreen;FormBorderStyle=FormBorderStyle.Sizable;MaximizeBox=true;AutoScroll=true;ClientSize=new Size(532,640);
+  Text="Connection  •  1.8";StartPosition=FormStartPosition.CenterScreen;FormBorderStyle=FormBorderStyle.Sizable;MaximizeBox=true;AutoScroll=true;ClientSize=new Size(532,640);
   Caption("Connection",18,20,true);
   Caption("Offline display sharing    /    "+Environment.MachineName,65,10,false);
   host=Btn("Extend this PC",28,106,232,()=>SelectMode(true));
