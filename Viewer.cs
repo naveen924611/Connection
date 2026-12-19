@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.Windows.Forms;
@@ -9,6 +9,12 @@ using System.Linq;
 using System.Diagnostics;
 using System.Threading;
 class Viewer:Form {
+ readonly Access mode;
+ readonly InputSender sender;
+ readonly string peer;
+ public bool Interrupted {get;private set;}
+ public bool Full {get{return fullscreen;}}
+ public bool Accelerated {get{return allowGpu;}}
  readonly object sync=new object();
  readonly System.Windows.Forms.Timer monitor=new System.Windows.Forms.Timer{Interval=1000};
  internal readonly Meter meter;
@@ -42,7 +48,7 @@ class Viewer:Form {
   if(enabled&&IsHandleCreated)gpu=Presenter.Open(Handle);
   pace.Accelerated=gpu!=null;
   DoubleBuffered=gpu==null;
-  Text="Connection 1.8  /  "+(gpu==null?"CPU":"GPU")+help;
+  Text="Connection 2.0   |   "+Device.Label(mode)+"   "+peer+"  /  "+(gpu==null?"CPU":"GPU")+help;
   Invalidate();
  }
  protected override void OnHandleDestroyed(EventArgs e){
@@ -58,7 +64,9 @@ class Viewer:Form {
  FormWindowState prior;
  public bool Quit {get;private set;}
  public string Result="Viewer disconnected.";
- public Viewer(Link l,TcpClient c,bool accelerate=false){
+ public Viewer(Link l,TcpClient c,bool accelerate=false,Access mode=Access.Extend,string peer="",bool full=false){
+  this.mode=mode;this.peer=peer;
+  if(mode==Access.Control){visibleStats=false;sender=new InputSender(l,()=>c.Close());}
   meter=new Meter(c,true);
   allowGpu=accelerate;
   link=l;client=c;
@@ -67,7 +75,7 @@ class Viewer:Form {
   StartPosition=FormStartPosition.CenterScreen;
   ClientSize=new Size(960,540);MinimumSize=new Size(420,260);
   FormBorderStyle=FormBorderStyle.Sizable;WindowState=FormWindowState.Maximized;
-  Shown+=delegate{Renderer(allowGpu);if(link!=null){ShowStats();monitor.Start();new Thread(Loop){IsBackground=true}.Start();}};
+  Shown+=delegate{Renderer(allowGpu);if(full)ToggleFull();if(link!=null){ShowStats();monitor.Start();new Thread(Loop){IsBackground=true}.Start();}};
   monitor.Tick+=delegate{if(meter.Tick(gpu==null?"CPU":"GPU"))PositionStats();};
   LocationChanged+=delegate{PositionStats();};
   Resize+=delegate{
@@ -75,13 +83,13 @@ class Viewer:Form {
    bool was=minimized;minimized=WindowState==FormWindowState.Minimized;
    if(was&&!minimized)Interlocked.Exchange(ref redraw,1);
   };
-  Deactivate+=delegate{HidePointer(false);};
+  Deactivate+=delegate{ReleaseInput();HidePointer(false);};
   Activated+=delegate{HidePointer(fullscreen);};
-  FormClosing+=delegate{ending=true;HidePointer(false);if(client!=null)client.Close();};
+  FormClosing+=delegate{ending=true;if(sender!=null)sender.Dispose();HidePointer(false);if(client!=null)client.Close();};
   FormClosed+=delegate{monitor.Dispose();if(hud!=null)hud.Dispose();lock(sync){if(canvas!=null){canvas.Dispose();canvas=null;}}};
  }
  void HidePointer(bool hide){
-  if(pointerHidden==hide)return;
+  if(sender!=null||pointerHidden==hide)return;
   if(hide)Cursor.Hide();else Cursor.Show();
   pointerHidden=hide;
  }
@@ -114,13 +122,43 @@ class Viewer:Form {
   }
  }
  protected override void OnMouseDoubleClick(MouseEventArgs e){
-  if(e.Button==MouseButtons.Left)ToggleFull();
+  if(sender==null&&e.Button==MouseButtons.Left)ToggleFull();
   base.OnMouseDoubleClick(e);
+ }
+ void ReleaseInput(){if(sender!=null)sender.Add(Commands.Make(Commands.Release));}
+ bool ReadyForInput(){return sender!=null&&!ending&&Focused&&!minimized&&canvas!=null;}
+ void MousePacket(MouseEventArgs e,byte kind){
+  if(!ReadyForInput())return;
+  Size size;lock(sync){if(canvas==null)return;size=canvas.Size;}
+  var p=Commands.Mouse(kind,e.Location,Fit(ClientSize,size,inset),e.Delta);
+  if(p!=null)sender.Add(p);else if(kind!=Commands.Move)ReleaseInput();
+ }
+ protected override void OnMouseMove(MouseEventArgs e){base.OnMouseMove(e);MousePacket(e,Commands.Move);}
+ protected override void OnMouseWheel(MouseEventArgs e){base.OnMouseWheel(e);MousePacket(e,Commands.Wheel);}
+ static byte ButtonCode(MouseButtons b){return b==MouseButtons.Left?Commands.Left:b==MouseButtons.Right?Commands.Right:b==MouseButtons.Middle?Commands.Middle:(byte)0;}
+ protected override void OnMouseDown(MouseEventArgs e){base.OnMouseDown(e);if(ButtonCode(e.Button)>0)MousePacket(e,ButtonCode(e.Button));}
+ protected override void OnMouseUp(MouseEventArgs e){base.OnMouseUp(e);if(ButtonCode(e.Button)>0)MousePacket(e,(byte)(ButtonCode(e.Button)+1));}
+ protected override bool IsInputKey(Keys keyData){
+  if(sender!=null&&(keyData&Keys.KeyCode)==Keys.Tab)return true;
+  return base.IsInputKey(keyData);
+ }
+ protected override void OnKeyDown(KeyEventArgs e){
+  if(ReadyForInput()){
+   if(e.KeyData==(Keys.Control|Keys.Shift|Keys.F10)){Close();return;}
+   sender.Add(Commands.Make(Commands.Down,0,0,e.KeyValue));e.Handled=true;
+  }else base.OnKeyDown(e);
+ }
+ protected override void OnKeyUp(KeyEventArgs e){
+  if(ReadyForInput()){sender.Add(Commands.Make(Commands.Up,0,0,e.KeyValue));e.Handled=true;}
+  else base.OnKeyUp(e);
  }
  void Loop(){
   try{
    while(!ending){
     byte[] data=link.Receive();
+    // Allow the host's initial monitor setup to finish, then detect
+    // silent Wi-Fi loss using the regular sub-second heartbeat.
+    if(canvas==null&&client!=null)client.ReceiveTimeout=6000;
     long started=Stopwatch.GetTimestamp();
     lock(sync){
      if(ending)return;
@@ -138,6 +176,7 @@ class Viewer:Form {
    }
   }catch(Exception e){
    if(ending)return;
+   Interrupted=true;
    Result=e is EndOfStreamException?"Host stopped sharing.":"Display interrupted. "+e.GetBaseException().Message;
    try{BeginInvoke((Action)Close);}catch(InvalidOperationException){}
   }
@@ -155,7 +194,7 @@ class Viewer:Form {
   lock(sync){
    if(canvas==null){
     e.Graphics.Clear(Color.Black);
-    TextRenderer.DrawText(e.Graphics,"Waiting for the extended desktop...",Font,ClientRectangle,Color.White,TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter);
+    TextRenderer.DrawText(e.Graphics,"Waiting for the display...",Font,ClientRectangle,Color.White,TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter);
     return;
    }
    serial=decoded;size=canvas.Size;cursor=pointer;

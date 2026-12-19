@@ -317,6 +317,6 @@ class RenderCheck {
  }
  [STAThread] public static int Main(string[] args){if(args.Length>0){if(args[0]=="session"||args[0]=="dual")SessionCheck.Run(args[0]=="dual");else if(args[0]=="paint")PaintBench.Run();else Workload.Check(args[0]=="quick");return 0;}
   int bad=0;foreach(int i in new[]{96,120,144,192,240})bad+=Dpi(i);
-  try{Motion(1280,720);Motion(1920,1080);CheckDirections();Controls();Metrics();FeedbackTest(1);FeedbackTest(2);Live();Gpu();Live(true);}catch(Exception e){Console.WriteLine(e);return 1;}return bad==0?0:1;
+  try{Home.Check();Motion(1280,720);Motion(1920,1080);CheckDirections();Controls();Metrics();FeedbackTest(1);FeedbackTest(2);Live();Gpu();Live(true);}catch(Exception e){Console.WriteLine(e);return 1;}return bad==0?0:1;
  }
 }

@@ -1,27 +1,48 @@
-# Connection 1.8 | Offline Windows x64 GUI
+# Connection 2.0 for Windows x64
 
-[Download Connection.exe for Windows x64](https://github.com/naveen924611/Connection/raw/refs/heads/main/release/Connection.exe) or browse [version tags](https://github.com/naveen924611/Connection/tags). Copy the same EXE to both PCs. Quit the old version with Ctrl+Q before starting the update.
+[Download Connection.exe](https://raw.githubusercontent.com/naveen924611/Connection/v2.0.0/release/Connection.exe) · [Version history](https://github.com/naveen924611/Connection/tags)
 
-Use Windows 10/11 x64 with .NET Framework 4.8. The host requires an installed, working Parsec Virtual Display Adapter. The driver is not included. No receiver driver, account, installer, script files or internet needed. The stream works locally without a dedicated GPU. Compression, motion detection and decoding use the CPU. When supported, Windows DXGI captures the host screen and OpenGL displays it on the receiver.
+Use the 2.0 executable on **both PCs**. Quit 1.x first. The new discovery and permissions protocol requires one new pairing. Old display approvals never grant screen or keyboard access. Keep the EXE in a stable folder, especially if you opt in to starting at sign-in.
+
+Connection uses Windows 10/11 x64 and .NET Framework 4.8. The app runs in the signed-in user session without a cloud service, account or internet connection. Only the PC **creating an extra monitor** needs the Parsec Virtual Display Adapter. Viewing and controlling an existing monitor work without that driver. Run as a regular user. Start with 720p on an i3 with 8 GB or choose 1080p Adaptive. CPU capture, compression and display work without dedicated graphics. GPU display and adaptive capture can use supported integrated graphics.
+
+## First connection
+
+1. Open both apps and keep both home windows visible. Join the same trusted local network or use Wi-Fi Direct below. Both sides discover peers automatically. Each name includes the first eight characters of its device ID.
+2. Choose a computer under **Nearby computers**. Leave **Remember PC and auto-reconnect extension** checked to save the pairing. Select the operation below.
+3. On the PC sharing its display, compare the six digits with the requesting PC. If they match and you own or fully trust the other PC, choose **Accept and trust all three permissions**. This grants future extension, screen viewing and mouse/keyboard control without further prompts while Connection is running and the desktop is unlocked. For narrower access, use **Accept checked**. Choose **Allow once** on the sharing PC or uncheck Remember before requesting to avoid saving a new grant.
+4. Each owner decides what others may do **on that owner's PC**. To allow access in the other direction without another pairing, open **Trusted devices → Permissions** there, compare the saved ID with the other PC's ID and select the permissions to grant. The other option is to accept the first reverse request.
+
+| Goal | Where to click | Result |
+| --- | --- | --- |
+| Extend a laptop onto a TV desktop | On the desktop select the laptop and click **Use this PC as a second screen** | The laptop creates an extra desktop. Move a window with Win+Shift+Right or drag it to the saved side. |
+| Watch the other screen | Select the other PC and click **View screen** | Opens a view-only copy of the monitor chosen on the sharing PC. |
+| Operate the other PC | Select the other PC and click **Remote control** | Click the remote application inside the viewer, then use your mouse, wheel and keyboard. The owner sees an **End session** bar. |
+
+Choose the monitor on the sharing PC in the **Share** list before the session. Control can affect the signed-in user's entire desktop. The monitor selector determines what is visible and is not a security boundary. Only grant control to someone you would let use your computer. Leave unrelated private content closed. To change modes with one PC, stop its current session first. Use **Ctrl+Shift+F10** on the sharing PC or click **End session** to disconnect. Sharing refuses to start if the stop shortcut is unavailable. Login, secure prompts and elevated input are outside the supported scope. See [Windows input restrictions](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendinput).
+
+## Automatic reconnect and revocation
+
+- A remembered extension reconnects after a Wi-Fi interruption, wake or reopening the app. For automatic startup, check **Start in tray at Windows sign-in** once on **each** PC. This setting is optional and local to the current Windows user. Both PCs must be signed in, unlocked, running Connection and on a reachable local link.
+- The receiver looks for the saved identity even after its IP changes. Retry intervals increase to 16 seconds. After an interrupted stream the host can keep the virtual monitor for 10 seconds to reduce window movement. After a longer outage Windows may rearrange windows. A new session starts with a full frame.
+- **Stop**, closing a viewer, or **Pause** on an extension suspends automatic connection on that PC. Choose **Resume** there to re-enable it. **Pause** applies to extension only. **Minimize to tray** keeps the app available. Double-click the tray icon to reopen it. Quit to stop the local app.
+- Screen sharing and control require an intentional request each session. Previously granted actions start without approval popups, including while the sharing PC's app is in the tray. They do not restart on their own after a dropped connection. Only one existing monitor can be shared or controlled on the host at a time.
+- **Trusted devices → Permissions** changes the allowed actions and saved extension settings. **Forget device** revokes one PC. **Forget all** clears all 2.0 trust on this computer. Both end affected sessions. A forgotten peer must obtain fresh approval to access this PC. To remove saved records on both ends, forget the device on both computers.
+- Device permissions are protected under the current Windows user. Do not copy the local identity or device store to another PC. The app broadcasts its Windows name and a public identity fingerprint for nearby discovery. Only run Connection on networks you trust.
 
 ## Wireless setup
 
 - Same Wi-Fi: join the same trusted network (wired desktops supported). Avoid guest isolation.
 - Router-free: on the host choose Start Wi-Fi Direct. Keep the app open. On the receiver choose Join Wi-Fi network and join the displayed Connection network with the displayed password. Stay connected without internet. This experimental mode uses Windows PowerShell and Wi-Fi Direct legacy group support. Turn off Mobile Hotspot if creation fails. Stop Wi-Fi Direct after disconnecting.
 
-## Start sharing
-
-1. Host: Extend this PC > choose 1080p Adaptive for the TV > Start sharing. Choose 720p for lower resource use. For CPU-only, select 720p or 1080p CPU capture and uncheck Use GPU for display on the receiver. Windows may still use integrated graphics internally. While waiting, the host broadcasts its Windows name once per second on eligible private IPv4 Wi-Fi and Ethernet adapters. The key stays off the discovery channel.
-2. Receiver: Use as second screen > select the discovered name > Connect. Compare the six digits on both screens and click Accept on the host only if they match. No number needs to be typed. The host remembers approved receivers by default. Uncheck Remember approved devices before sharing for one-time approval of new devices. Forget all devices clears saved approvals. A trusted receiver can reconnect while sharing is active. A 1.8 host can also use a 1.7 viewer. The device signing key is protected by Windows under the current user profile.
-3. Move a window with Win+Shift+Right. Use the host keyboard and mouse. Use Stop sharing on the host to disconnect.
-4. If no host appears, check both laptops share a wireless subnet and broadcasts are allowed. Allow the app only on trusted networks (receiver inbound UDP 48629, host inbound TCP 48628). Do not disable the firewall or forward ports.
+If no PC appears, check for guest-network isolation and allow Connection on the trusted local network for UDP 48629 and TCP 48628. Keep the firewall enabled. Wi-Fi Direct needs Windows to maintain or rejoin the group. After a group is recreated its credentials can change. Automatic app reconnect starts once the local link is available.
 
 ## Test performance on the two PCs
 
 Choose 1080p Adaptive on the host and leave GPU display enabled on the receiver. After connecting, let the display settle for a few seconds. Keep the monitor visible while you drag a window around and scroll a text document for 30 seconds. Repeat with CPU capture or 720p to compare. Test one screen first, then add more.
 
 - **F7** on the receiver shows or hides the monitor, including in fullscreen. The host shows live statistics in its connection window.
-- **Record CSV** or **F9** starts and stops recording on the selected computer. **Open logs** opens `%LOCALAPPDATA%\Connection\Metrics`. Press F9 on both for detailed timings from each endpoint. The host log also includes the most recent receiver FPS, CPU, memory and p95 frame gap sent over the encrypted session. No images, IP addresses or pairing keys are written to these logs.
+- **Record CSV** or **F9** starts and stops recording on the selected computer. **Logs** opens `%LOCALAPPDATA%\Connection\Metrics`. Press F9 on both for detailed timings from each endpoint. The host log also includes the most recent receiver FPS, CPU, memory and p95 frame gap sent over the encrypted session. No images, IP addresses or pairing keys are written to these logs.
 - **FPS** counts new image updates sent by the host or distinct image frames painted by the viewer per sampling interval. Cursor-only messages, unchanged screen heartbeats and repeated repaints are excluded. Idle FPS may fall to zero.
 - **RTT** is the Windows estimate of TCP round-trip time in milliseconds. It excludes display scanout and is not a measurement of input-to-photon latency. Unsupported estimates show n/a or -1 in CSV. See [Windows TCP_INFO](https://learn.microsoft.com/en-us/windows/win32/api/mstcpip/ns-mstcpip-tcp_info_v0).
 - **p95 gap** measures the slow end of frame spacing. At 60 FPS, a steady stream delivers one frame every 16.7 ms. Large gaps during sustained motion indicate stutter. Check CPU, network RTT and send versus paint FPS alongside it.
@@ -29,34 +50,27 @@ Choose 1080p Adaptive on the host and leave GPU display enabled on the receiver.
 
 ## More than one remote display
 
-1. Choose a free position on the host before sharing. Right, left, above and below align a new screen beside the primary display. Windows layout leaves placement to Windows.
-2. Once the first receiver connects, click **+ Add screen** on the host. Choose a different position and start sharing in the new window. Connect the next receiver. Only one session waits for a connection at a time. Each active stream has its own stop button.
-3. Keep any Wi-Fi Direct group open for the duration. Extra outputs require driver support and share CPU, graphics and wireless capacity. Adding or removing a screen can interrupt capture briefly. Connection retries GPU capture after a layout change. If Windows moves an existing screen, reconnect that session.
-4. If you use one desktop with two physical monitors, open a viewer instance per screen. Restore and drag each viewer to its intended display before pressing F11. A single physical TV has one panel.
+Each receiving PC can start its own extension. Choose a free placement under **Extend** on the host before pairing each screen. Use the saved device's **Permissions** to adjust its placement or quality later. Positions include left, right, above, below and Windows layout. Simultaneous screens share system and network capacity and require virtual driver support. A single pair of PCs has one active session at a time.
 
 ## Viewer and TV controls
 
 The receiver starts maximized with a normal title bar. Restore to resize or move it to the TV. The viewer preserves the desktop aspect ratio. The diagonal size of a TV does not determine its resolution. The highest stream size is 1920 x 1080 even on a 4K TV.
 
-- F11 or double-click toggles full screen. Esc first returns to the window.
+- F11 or a double-click outside control mode toggles full screen. Esc first returns to the window.
 - F6 toggles CPU and GPU display. The title indicates which renderer is active. Unsupported devices fall back to CPU automatically.
 - F8 adds a 3% inset at each edge for a TV that crops the desktop. Press again to remove it.
 - F5 requests a new complete picture on the next acknowledgement.
 - Minimize pauses host capture once acknowledged. Restore requests a fresh picture.
-- Esc in windowed mode, X or Alt+F4 disconnects and returns to the main window.
+- Esc in windowed mode, X or Alt+F4 disconnects the viewer.
 - Ctrl+Q quits the app on this PC. The receiver uses its own keyboard for these shortcuts.
 
-If an older version is open, Esc in its viewer disconnects. Close the Connection main window on both PCs and start the new executables. Versions 1.7 and 1.8 use the same discovery and display protocol. Update the host first. Existing saved trust still works.
+In control mode double-clicks go to the remote application. Use F11 for fullscreen. The viewer reserves its own shortcuts. Unfocused windows do not forward input. Clicking outside the picture does not target the remote desktop.
 
-## Limits and diagnostics
+## Tests and limits
 
-The app requests a 720p or 1080p extra display and can switch Windows to Extend. It never intentionally falls back to primary-screen capture. Start with one active display. Windows may move windows when the monitor disappears. No audio, remote input or automatic reconnect. Only use with a trusted peer. This is an unsigned test build. Wireless pairing, two-PC rendering and i3 resource usage still need physical testing.
+This is an unsigned test build. There is no audio, clipboard sync or file transfer. Use the same version on both computers. The local tests cover encrypted synthetic frames, ten automatic reconnections with saved identities, mismatched identity rejection, simulated mouse/keyboard delivery, release of held input, saved pauses, permission reduction and revocation. Normal user input was not injected on a live desktop during these tests. Test physical Wi-Fi, remote typing, sleep/wake and sign-in on your own pair before relying on it.
 
-Connection.exe --test checks encrypted loopback and edge tiles. Connection.exe --display-test briefly attaches a virtual display, renders a colored window, verifies the decoded color over loopback and releases the display. Use only on the host.
-
-The host shows capture mode, updates sent per second and approximate image payload Mbps. When the desktop is static, low update counts are expected. The numbers do not measure TV refresh. Resource limits use logical processors, physical memory, load on both computers and elapsed processing time. The host allows up to two outstanding updates and waits for feedback before the next capture after a 64 KiB or larger message. Every reused region is compared to its previous source. Windows XPRESS compresses repetitive pixels losslessly. PNG and JPEG handle other patches. Detailed photos and full-motion video may lose detail. The viewer updates only the affected GPU texture region and can decode while the GPU presents. Full images handle large changes and periodic resynchronization.
-
-Run `check.ps1 perf` for the local 1080p text benchmark comparing tile-only and motion modes. It excludes capture, network and presentation. Run `check.ps1 paint` to compare CPU scaling paths and full versus partial GPU uploads on this machine. Connection.exe --display-test --1080p runs a moving-window test over loopback. Add --cpu to disable GPU capture. The app is a GUI executable, so redirect stdout and stderr to inspect the results.
+Run `Connection.exe --pair-test`, `--discovery-test` and `--test` separately from an unlocked Windows desktop. They use temporary device records and local test traffic. Redirect stdout and stderr when using the GUI executable. Run `.\check.ps1 quick` for a 1080p text benchmark or `.\check.ps1 paint` for CPU and GPU painting. `Connection.exe --display-test --1080p` temporarily creates a real virtual display. Add `--cpu` for CPU capture. Run display-changing tests only after closing existing sessions.
 
 ## Build, test and publish
 

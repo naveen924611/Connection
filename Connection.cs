@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.Windows.Forms;
@@ -11,7 +11,7 @@ using System.Threading;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using Microsoft.Win32.SafeHandles;
-[assembly:System.Reflection.AssemblyVersion("1.8.0.0")]
+[assembly:System.Reflection.AssemblyVersion("2.0.0.0")]
 [assembly:System.Reflection.AssemblyProduct("Connection")]
 
 class MonitorLease:IDisposable {
@@ -82,7 +82,8 @@ class Link {
   Send(new byte[]{1});if(Receive().Length!=1)throw new IOException();
  }
  byte[] Read(int n){var b=r.ReadBytes(n);if(b.Length!=n)throw new EndOfStreamException();return b;}
- public void Send(byte[] data){
+ public void Send(byte[] data){lock(w)WritePacket(data);}
+ void WritePacket(byte[] data){
   using(var aes=Aes.Create())using(var hash=new HMACSHA256(mac)){
    aes.Key=enc;
    byte[] c;
@@ -95,8 +96,8 @@ class Link {
    w.Write(msg);
   }
  }
- public byte[] Receive(){
-  int n=r.ReadInt32();if(n<41||n>12000000)throw new IOException("Invalid packet");
+ public byte[] Receive(int max=12000000){
+  int n=r.ReadInt32();if(n<41||n>max)throw new IOException("Invalid packet");
   var m=Read(n);var tag=Read(32);
   using(var hash=new HMACSHA256(mac))using(var aes=Aes.Create()){
    byte[] expected=hash.ComputeHash(m);int bad=0;for(int i=0;i<32;i++)bad|=tag[i]^expected[i];
@@ -115,17 +116,21 @@ sealed class FrameWindow {
  readonly Performance pace;
  readonly Meter meter;
  readonly int capacity;
+ readonly Action<byte[]> input;
  readonly Stopwatch age=new Stopwatch();
  int pending;
  bool large;
  public bool Paused {get;private set;}
  public bool Refresh {get;private set;}
- public FrameWindow(Link link,Performance pace,Meter meter,int capacity=2){
+ public FrameWindow(Link link,Performance pace,Meter meter,int capacity=2,Action<byte[]> input=null){
+  this.input=input;
   if(capacity!=1&&capacity!=2)throw new ArgumentOutOfRangeException("capacity");
   this.link=link;this.pace=pace;this.meter=meter;this.capacity=capacity;
  }
  void Read(){
-  var a=link.Receive();
+  var a=link.Receive(256);
+  if(input!=null&&a.Length==8&&a[0]==4){input(a);return;}
+  if(pending==0)throw new IOException("Unexpected reply");
   if(a.Length<1||(a.Length>2&&a.Length!=7)||a[0]<1||a[0]>3)throw new IOException("Invalid display acknowledgement");
   if(a.Length>=2)pace.Feedback(a[1]);
   if(meter!=null)meter.Feedback(a);
@@ -134,7 +139,8 @@ sealed class FrameWindow {
   if(a[0]!=1)Refresh=true;
  }
  public void BeforeCapture(){
-  while(pending>0&&(pending>=capacity||large||Paused||age.ElapsedMilliseconds>=80||link.HasReply))Read();
+  while(pending>0&&(pending>=capacity||large||Paused||age.ElapsedMilliseconds>=80))Read();
+  for(int i=0;i<64&&(pending>0||input!=null)&&link.HasReply;i++)Read();
  }
  public void Drain(){while(pending>0)Read();}
  public void Send(byte[] packet,bool full=false){
@@ -303,7 +309,7 @@ class App {
   throw new IOException("Virtual display disappeared during mode change. Reconnect.");
  }
 
- public static void StreamDesktop(Link link,Rectangle rect,int limit,int target=1280,Action<int> animate=null,bool accelerate=true,Meter meter=null,Func<bool> cancelled=null){
+ public static void StreamDesktop(Link link,Rectangle rect,int limit,int target=1280,Action<int> animate=null,bool accelerate=true,Meter meter=null,Func<bool> cancelled=null,Action<byte[]> input=null){
   string dev=Device(rect); Console.WriteLine("Extended display "+dev+" "+rect+" | Esc stops");
   double scale=Math.Min(1,Math.Min((double)target/rect.Width,target*9.0/16/rect.Height));
   int width=(int)(rect.Width*scale),height=(int)(rect.Height*scale);
@@ -319,7 +325,7 @@ class App {
    Bitmap last=null,current=a;
    Point previous=new Point(-1,-1);
    var idle=Stopwatch.StartNew();var refresh=Stopwatch.StartNew();
-   var window=new FrameWindow(link,pace,meter);
+   var window=new FrameWindow(link,pace,meter,2,input);
    bool partial=false,force=false;
    int delay=pace.Local;
    for(int i=0;(cancelled==null||!cancelled())&&(limit==0||i<limit);i++){
@@ -331,6 +337,7 @@ class App {
      window.Drain();
      if(window.Paused){if(meter!=null)meter.Tick("Paused");Thread.Sleep(100);continue;}
     }
+    if(cancelled!=null&&cancelled())break;
     if(window.Refresh)force=true;
     t.Restart();
     if(!MonitorLease.Screens().Contains(rect)||Device(rect)!=dev)throw new IOException("Display changed");
@@ -362,6 +369,7 @@ class App {
     if(pixels||p!=previous||idle.ElapsedMilliseconds>=750){
      if(!MonitorLease.Screens().Contains(rect)||Device(rect)!=dev)throw new IOException("Display changed");
      if(meter!=null){meter.Data(packet.Length,captureMs,encodeMs);if(pixels)meter.Frame();}
+     if(cancelled!=null&&cancelled())break;
      wire+=packet.Length;window.Send(packet,full);previous=p;idle.Restart();
      if(full){partial=false;refresh.Restart();}
      else if(pixels&&!partial)partial=Frames.NeedsRefresh(packet);
@@ -446,10 +454,14 @@ class App {
  [STAThread] static int Main(string[] args){
   SetProcessDpiAwarenessContext(new IntPtr(-4));
   try{
-   if(args.Length>0){if(args[0]=="--layout-test"){LayoutTest();return 0;}if(args[0]=="--pair-test"){Pair.Test();return 0;}if(args[0]=="--discovery-test"){Home.Check();return 0;}Test(args[0]=="--display-test",args.Contains("--1080p")?1920:1280,!args.Contains("--cpu"));return 0;}
+   if(args.Length>0&&args[0]!="--tray"){if(args[0]=="--layout-test"){LayoutTest();return 0;}if(args[0]=="--pair-test"){Pair.Test();return 0;}if(args[0]=="--discovery-test"){Home.Check();return 0;}Test(args[0]=="--display-test",args.Contains("--1080p")?1920:1280,!args.Contains("--cpu"));return 0;}
    Application.EnableVisualStyles();
-   Application.Run(new Home());
+   bool first;
+   using(var single=new Mutex(true,@"Local\Connection20-"+System.Security.Principal.WindowsIdentity.GetCurrent().User.Value,out first)){
+    if(!first){if(args.Length==0)MessageBox.Show("Connection is already open. Use the Connection icon in the Windows tray.");return 0;}
+    Application.Run(new Home(args.Length!=0));
+   }
    return 0;
-  }catch(Exception e){Console.Error.WriteLine(e);return 1;}
+  }catch(Exception e){Console.Error.WriteLine(e);if(args.Length==0)MessageBox.Show(e.Message,"Connection");return 1;}
  }
 }
